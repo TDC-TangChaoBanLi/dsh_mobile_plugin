@@ -11,7 +11,7 @@ dsh plugin --profile web add /path/to/dsh-mobile-remote
 
 安装后重启 DSH 生效；页面位于 **Settings → DSH 移动端**。
 
-首次接入可在页面一键写入 profile 的 `connection.trustedHosts`，之后每次启动无需再加 `--trusted-host`；也可手动执行页面生成的命令。tailscale serve 还需要一次性 `sudo tailscale set --operator=$USER`。原因见 [docs/DETAIL.md](docs/DETAIL.md#一次性前提trusted-host-与操作员权限)。
+首次启动会自动写入 profile 的 `connection.trustedHosts`（设置 `autoTrustHost: false` 可关闭），之后每次启动无需再加 `--trusted-host`；页面按钮可重试，也可手动执行生成的命令。tailscale serve 还需要一次性 `sudo tailscale set --operator=$USER`。原因见 [docs/DETAIL.md](docs/DETAIL.md#一次性前提trusted-host-与操作员权限)。
 
 ## 开发
 

@@ -17,7 +17,7 @@
 
 Tailscale Serve 会保留原始 `Host`。DSH 0.2.2 的 Host/Origin 信任墙只接受 loopback、bind IP 或 `connection.trustedHosts` 中声明的 authority。
 
-插件会检测当前 tailnet 域名，并在页面提供**自动写入**：通过 DSH 的 `configEditor` 把域名写入当前 profile 的 `connection.trustedHosts`。写入后**每次启动都不需要再加** `--trusted-host`；`connection` 会短暂重连。页面同时保留手动命令作为降级：
+插件会在首次启动时检测当前 tailnet 域名并**自动写入**：通过 DSH 的 `configEditor` 把域名写入当前 profile 的 `connection.trustedHosts`。写入后**每次启动都不需要再加** `--trusted-host`；`connection` 会短暂重连。页面也提供“自动写入 trusted-host”按钮重试，并保留手动命令作为降级。设置插件行 `autoTrustHost: false` 可关闭自动写入。
 
 ```bash
 --trusted-host <你的机器名>.<tailnet>.ts.net
@@ -36,7 +36,7 @@ sudo tailscale set --operator=$USER
 ## 使用
 
 1. 安装 Tailscale，登录与手机相同的 tailnet，启用 MagicDNS 与 HTTPS 证书。
-2. 安装本 bundle，重启 DSH；进入页面后按提示点一次“自动写入 trusted-host”。
+2. 安装本 bundle，重启 DSH；插件会自动写入 trusted-host，页面按钮可用于重试。
 3. 打开 **Settings → DSH 移动端**：
    - 环境卡片确认 Tailscale 正常；
    - 接入卡片完成剩余步骤；
