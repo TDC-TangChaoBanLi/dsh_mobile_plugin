@@ -4,14 +4,16 @@ DSH bundle：把本机 DSH 实例发布到 Tailscale tailnet，提供永久入�
 
 ## 安装
 
-### 本地目录
+插件安装由 DSH 的插件管理器调用 pnpm 完成，需要 pnpm 10 或更高版本。没有 pnpm 时可以先执行 `npm install -g pnpm@10`，或使用 `corepack prepare pnpm@10 --activate`。
+
+### 本地目录（需要克隆）
 
 ```bash
 # 在 profile 所在机器上，需要 pnpm
 dsh plugin --profile web add ~/project/dsh_mobile_plugin
 ```
 
-### GitHub 仓库
+### GitHub 仓库（不需要克隆）
 
 ```bash
 dsh plugin --profile web add \
