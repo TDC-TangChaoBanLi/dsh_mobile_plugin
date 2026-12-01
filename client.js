@@ -35,6 +35,10 @@ window.__ModuleLoader__.load({
       envPlatform: '平台',
       envShape: '运行形态',
       envTailscale: 'Tailscale',
+      envTailscaleBin: 'Tailscale 路径',
+      tailscaleBinPlaceholder: '例如 C:\\Program Files\\Tailscale\\tailscale.exe',
+      tailscaleBinHint: '留空时按插件配置、DSH_MOBILE_TAILSCALE_BIN、PATH 和标准目录自动探测。',
+      clearPath: '清除',
       envHost: 'tailnet 域名',
       envStateDir: '状态目录',
       envHelperVersion: 'helper 版本',
@@ -145,6 +149,10 @@ window.__ModuleLoader__.load({
       envPlatform: 'Platform',
       envShape: 'Shape',
       envTailscale: 'Tailscale',
+      envTailscaleBin: 'Tailscale binary',
+      tailscaleBinPlaceholder: 'e.g. C:\\Program Files\\Tailscale\\tailscale.exe',
+      tailscaleBinHint: 'Leave empty to auto-detect from plugin config, DSH_MOBILE_TAILSCALE_BIN, PATH, and standard install locations.',
+      clearPath: 'Clear',
       envHost: 'Tailnet host',
       envStateDir: 'State directory',
       envHelperVersion: 'Helper version',
@@ -590,9 +598,18 @@ window.__ModuleLoader__.load({
           h(Button, { onClick: () => act('install-serve'), disabled: Boolean(busy) }, t('setupServe'))));
     }
 
-    function EnvironmentCard({ state, t }) {
+    function EnvironmentCard({ state, busy, act, t }) {
       const env = state.environment || {};
       const tailscale = env.tailscale || {};
+      const [tailscalePath, setTailscalePath] = useState(tailscale.bin || '');
+      useEffect(() => {
+        setTailscalePath(tailscale.bin || '');
+      }, [tailscale.bin]);
+      const savePath = () => act('set-tailscale-bin', { path: tailscalePath });
+      const clearPath = () => {
+        setTailscalePath('');
+        act('set-tailscale-bin', { path: '' });
+      };
       return h(Card, { title: t('envTitle') },
         h('div', { className: 'dshmr-grid' },
           h(Row, { label: t('envPlatform') }, env.platform || '—'),
@@ -600,11 +617,22 @@ window.__ModuleLoader__.load({
           h(Row, { label: t('envTailscale') }, tailscale.installed
             ? `${tailscale.running ? (tailscale.online ? t('online') : t('offline')) : t('helperStopped')}${tailscale.version ? ` · ${tailscale.version}` : ''}`
             : t('reason.tailscale-missing')),
+          h(Row, { label: t('envTailscaleBin') }, h('span', { className: 'dshmr-mono' }, tailscale.bin || '—')),
           h(Row, { label: t('envHost') }, tailscale.dnsName || '—'),
           h(Row, { label: t('envStateDir') }, h('span', { className: 'dshmr-mono' }, state.machine?.stateDir || '—')),
           h(Row, { label: t('envHelperVersion') }, state.helper?.version || '—'),
           h(Row, { label: t('envDsh') }, `${state.machine?.label || '—'} · pid ${state.instances?.find((item) => item.id === state.currentInstanceId)?.pid ?? '—'}`),
-          h(Row, { label: t('envDegraded') }, env.degraded ? t('yes') : t('no'))));
+          h(Row, { label: t('envDegraded') }, env.degraded ? t('yes') : t('no'))),
+        h('div', { className: 'dshmr-link-row', style: { marginTop: 10 } },
+          h('input', {
+            className: 'dshmr-input',
+            value: tailscalePath,
+            onChange: (event) => setTailscalePath(event.target.value),
+            placeholder: t('tailscaleBinPlaceholder'),
+          }),
+          h(Button, { variant: 'primary', onClick: savePath, disabled: Boolean(busy) }, t('save')),
+          h(Button, { onClick: clearPath, disabled: Boolean(busy) }, t('clearPath'))),
+        h('p', { className: 'dshmr-hint', style: { marginTop: 6 } }, t('tailscaleBinHint')));
     }
 
     function MachineCard({ state, busy, act, t }) {
@@ -767,7 +795,7 @@ window.__ModuleLoader__.load({
         state.error ? h('div', { className: 'dshmr-alert' }, `${t('errorPrefix')}${state.error}`) : null,
         state.busy ? h('div', { className: 'dshmr-hint' }, `${t('busy')} (${state.busy})`) : null,
         h(SetupCard, { state: data, busy, act, t }),
-        h(EnvironmentCard, { state: data, t }),
+        h(EnvironmentCard, { state: data, busy, act, t }),
         h(MachineCard, { state: data, busy, act, t }),
         h(HelperCard, { state: data, busy, act, t }),
         h('section', { className: 'dshmr-card' },

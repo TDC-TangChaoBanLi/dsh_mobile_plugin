@@ -104,6 +104,10 @@ export class HelperSupervisor {
         windowsHide: true,
         env: {
           ...process.env,
+          // DSH Desktop runs under Electron; this makes its executable behave
+          // as a plain Node process when spawning the helper. Plain Node
+          // ignores the variable, so the same code path works for dsh web.
+          ELECTRON_RUN_AS_NODE: '1',
           DSH_MOBILE_STATE_DIR: this.state.dir,
           DSH_MOBILE_HELPER_VERSION: HELPER_VERSION,
         },

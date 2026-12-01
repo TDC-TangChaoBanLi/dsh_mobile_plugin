@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   classifyTailscaleError,
+  EnvironmentService,
   normalizeDnsName,
   parseServeStatus,
   parseTailscaleStatus,
@@ -55,4 +56,41 @@ test('classifies common tailscale failures', () => {
   assert.equal(classifyTailscaleError('permission denied: access denied'), 'tailscale-permission')
   assert.equal(classifyTailscaleError('Tailscale is stopped'), 'tailscale-not-running')
   assert.equal(classifyTailscaleError('listen tcp :443: address already in use'), 'serve-port-in-use')
+})
+
+
+test('uses a configured tailscale binary before PATH discovery', () => {
+  const service = new EnvironmentService({
+    tailscaleBin: '"C:\\Custom\\Tailscale\\tailscale.exe"',
+    platform: 'win32',
+    env: { PATH: 'C:\\Windows' },
+    exists: () => false,
+  })
+  assert.equal(service.bin, 'C:\\Custom\\Tailscale\\tailscale.exe')
+})
+
+test('falls back to DSH_MOBILE_TAILSCALE_BIN when configured path is blank', () => {
+  const service = new EnvironmentService({
+    tailscaleBin: '   ',
+    platform: 'win32',
+    env: { PATH: '', DSH_MOBILE_TAILSCALE_BIN: 'C:\\Env\\tailscale.exe' },
+    exists: () => true,
+  })
+  assert.equal(service.bin, 'C:\\Env\\tailscale.exe')
+})
+
+
+test('setTailscaleBin updates and clears through the fallback', () => {
+  const service = new EnvironmentService({
+    tailscaleBin: 'C:\\Initial\\tailscale.exe',
+    fallbackBin: 'C:\\Fallback\\tailscale.exe',
+    platform: 'win32',
+    env: { PATH: '' },
+    exists: () => false,
+  })
+  assert.equal(service.bin, 'C:\\Initial\\tailscale.exe')
+  service.setTailscaleBin('C:\\New\\tailscale.exe')
+  assert.equal(service.bin, 'C:\\New\\tailscale.exe')
+  service.setTailscaleBin('')
+  assert.equal(service.bin, 'C:\\Fallback\\tailscale.exe')
 })

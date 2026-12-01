@@ -112,6 +112,18 @@ export class PluginApi {
         if (!host) throw new Error('未检测到 Tailscale 域名，无法写入 trusted-host')
         return await addTrustedHost(this.ctx, host)
       }
+      case 'set-tailscale-bin': {
+        const raw = String(body.path ?? '').trim()
+        if (raw.length > 4096) throw new Error('Tailscale 路径过长')
+        await this.state.updateConfig((config) => ({
+          ...config,
+          settings: { ...config.settings, tailscaleBin: raw || null },
+        }))
+        this.env.setTailscaleBin(raw || null)
+        await this.env.refresh({ force: true })
+        await this.reconcile()
+        return { tailscaleBin: this.env.bin ?? null }
+      }
       case 'restart-helper': {
         await this.state.updateConfig((config) => ({
           ...config,

@@ -50,6 +50,12 @@ function executable(path) {
   }
 }
 
+/** Normalize a configured executable path; Windows configs often quote paths. */
+function configuredBin(value) {
+  const text = String(value ?? '').trim().replace(/^"(.*)"$/, '$1')
+  return text || null
+}
+
 /** Find `tailscale` in the environment override, PATH, or known install paths. */
 export function findTailscale(env = process.env, platform = osPlatform(), exists = existsSync) {
   if (env.DSH_MOBILE_TAILSCALE_BIN) {
@@ -182,7 +188,21 @@ export class EnvironmentService {
     this.cached = null
     this.cachedAt = 0
     this.ttlMs = options.ttlMs ?? 5000
-    this.bin = findTailscale(this.env, this.platform, this.exists)
+    // A profile-level path is useful for Windows Desktop installs where
+    // tailscale.exe is not on PATH and not in the standard Program Files
+    // locations. The environment variable remains the fallback.
+    this.fallbackBin = configuredBin(options.fallbackBin)
+    this.bin = configuredBin(options.tailscaleBin)
+      ?? this.fallbackBin
+      ?? findTailscale(this.env, this.platform, this.exists)
+  }
+
+  /** Change the configured binary path and drop the cached detection. */
+  setTailscaleBin(value) {
+    this.bin = configuredBin(value)
+      ?? this.fallbackBin
+      ?? findTailscale(this.env, this.platform, this.exists)
+    this.cached = null
   }
 
   async refresh({ force = false } = {}) {

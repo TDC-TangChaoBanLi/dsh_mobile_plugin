@@ -38,7 +38,10 @@ export async function apply(ctx, config = {}) {
     return
   }
 
-  const environment = new EnvironmentService()
+  const environment = new EnvironmentService({
+    tailscaleBin: state.config?.settings?.tailscaleBin ?? null,
+    fallbackBin: config.tailscaleBin,
+  })
   const helper = new HelperSupervisor({ state, env: environment, logger })
   const serve = new ServeManager({ state, env: environment, logger })
   const tracker = new SessionTracker({ ctx, state, logger })

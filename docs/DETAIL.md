@@ -13,6 +13,28 @@
 - 可选 Linux systemd 用户单元自启；其他平台给出手动配置说明。
 - Tailscale 缺失、权限不足、HTTPS 未启用、容器无法操作宿主机时明确降级，不假装成功。
 
+## 永久链接与 token
+
+DSH 每个进程启动时生成新的 launch token。插件不固定 token，也不把旧 token 当成永久凭证：
+
+- 直达链接 `https://<主机>:<端口>/?token=<token>` 使用当前进程的 token，DSH 重启后失效。
+- 永久入口 `https://<主机>/p/<配对密钥>/` 只包含每台机器的配对密钥，不包含 DSH token。
+- 插件按 `settings.heartbeatMs`（默认 10 秒）把当前 token URL 写入 `instances/<id>.json`。
+- helper 收到 `/p/<secret>/` 请求时读取该记录，返回 302，`Location` 指向最新的 token URL。
+- 因此永久入口在 DSH 重启后仍可用，但依赖 helper 持续运行、配对密钥不变、helper 的 HTTPS 端口不变。
+
+配对密钥是 32 字节随机值的 URL 安全 Base64 编码，等价于一把 bearer 凭据。任何拿到完整永久链接的人，只要在 tailnet 内，就能换到当前 token。泄露后应在页面轮换密钥；轮换会让所有旧链接和旧二维码立即失效。
+
+helper 还提供按需读取的 token 接口：
+
+```text
+GET /v1/instances/<id>/token
+Authorization: Bearer <配对密钥>
+```
+
+App 在打开实例前调用该接口取得最新 token，不把 token 写入持久化存储。helper 不会主动把 token 推送到手机；按需拉取更简单，也减少凭据暴露面。
+
+
 ## 一次性前提：trusted-host 与操作员权限
 
 Tailscale Serve 会保留原始 `Host`。DSH 0.2.2 的 Host/Origin 信任墙只接受 loopback、bind IP 或 `connection.trustedHosts` 中声明的 authority。
@@ -25,13 +47,12 @@ Tailscale Serve 会保留原始 `Host`。DSH 0.2.2 的 Host/Origin 信任墙只�
 
 不带端口的 entry 对任意端口生效，所以 Serve 端口变化不需要再改。自启单元也会自动带上该参数。
 
-Tailscale Serve 还需要**一次性**把当前用户设为操作员：
+Tailscale Serve 的权限准备按系统区分：
 
-```bash
-sudo tailscale set --operator=$USER
-```
-
-没有这一步时插件会在接入卡片显示 `tailscale-permission`，不会写任何 Serve 规则。
+- **Linux**：执行一次 `sudo tailscale set --operator=$USER`，之后当前用户可以直接运行 `tailscale serve`。没有这一步时插件会在接入卡片显示 `tailscale-permission`，不会写任何 Serve 规则。
+- **Windows**：不需要 `tailscale set --operator`。先按普通用户运行；`tailscale serve` 的写权限取决于 Tailscale 版本和安装方式，1.104.7 的普通用户可以直接写入。如果页面报 `tailscale-permission`，再用管理员 PowerShell 手动添加 Serve 规则，或让 DSH 在管理员权限下运行。DSH Desktop 从开始菜单或托盘正常启动即可，不要默认整个 Desktop 以管理员身份运行。
+- **Windows 的 Tailscale 路径**：插件按页面“环境”卡片中的路径、`tailscaleBin`、`DSH_MOBILE_TAILSCALE_BIN`、`PATH`、`C:\Program Files\Tailscale\tailscale.exe` 的顺序查找。非标准安装目录可在页面填写，或设置前两项之一，并完全重启 DSH Desktop。
+- **WSL**：插件在 DSH 所在环境执行 `tailscale`。如果 Tailscale 只装在 Windows，WSL 里没有 `tailscale` 命令，插件会报告 `tailscale-missing`；请在 WSL 内安装 Linux 版 Tailscale 并登录，或者把 DSH 放到 Windows 上运行。Windows 上的 Serve 规则不会自动由 WSL 插件管理。
 
 ## 使用
 
@@ -53,6 +74,15 @@ sudo tailscale set --operator=$USER
 - App 端密钥用 Android Keystore AES-GCM 加密存放在 `noBackupFilesDir`，卸载即清除。
 
 ## 配置与状态
+
+插件行支持以下配置：
+
+| 字段 | 默认值 | 作用 |
+| --- | --- | --- |
+| `enabled` | `true` | 设为 `false` 时不启动插件 |
+| `autoTrustHost` | `true` | 启动时自动写 `connection.trustedHosts` |
+| `stateDirectory` | `~/.dsh-mobile-remote` | 状态目录；环境变量 `DSH_MOBILE_STATE_DIR` 优先 |
+| `tailscaleBin` | 自动探测 | `tailscale.exe` 或 `tailscale` 的完整路径；用于 Desktop 或非标准安装目录。也可以在页面“环境”卡片中填写，页面值优先 |
 
 状态目录默认 `~/.dsh-mobile-remote`，可用 `DSH_MOBILE_STATE_DIR` 覆盖：
 

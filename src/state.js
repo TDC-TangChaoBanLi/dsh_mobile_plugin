@@ -45,6 +45,7 @@ export function defaultConfig({ label = hostname() } = {}) {
       autoStartHelper: true,
       heartbeatMs: 10000,
       preferredHelperHttpsPorts: [443, 8443, 10000],
+      tailscaleBin: null,
     },
   }
 }
