@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "DSH 移动端远程访问",
+    "description": "通过 Tailscale 把本机 DSH 实例暴露到 tailnet，提供永久入口、二维码、只读 helper 与会话事件，供 Android App 使用。",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "DSH Mobile remote access",
+    "description": "Expose this machine's DSH instances on your tailnet with permanent links, QR codes, a read-only helper, and session events for the Android app.",
+    "detail": "docs/DETAIL.md"
+  }
+}
