@@ -15,12 +15,12 @@ dsh plugin --profile web add ~/project/dsh_mobile_plugin
 
 ```bash
 dsh plugin --profile web add \
-  "github:TDC-TangChaoBanLi/dsh_mobile_plugin#<40 位提交号>"
+  "github:TDC-TangChaoBanLi/dsh_mobile_plugin"
 ```
 
 也可以把同样的 spec 粘贴到 DSH 的 **Plugins → Add plugin**。DSH 会先检查 GitHub 是否可达，再交给 pnpm 安装。安装的是仓库源码；本包没有构建步骤，因此不需要额外的构建授权。
 
-建议固定完整的 40 位提交号。使用分支名或标签虽然也能安装，但后续推送会改变实际运行的代码，而且 DSH 不会把这种安装标记为可更新。这个包声明了 `"private": true`，它只阻止发布到 npm，不影响从 Git 安装。
+不写提交号时安装仓库默认分支的最新代码。需要可复现的版本时，可以自行在地址后追加提交号。这个包声明了 `"private": true`，它只阻止发布到 npm，不影响从 Git 安装。
 
 ### DSH Desktop
 
