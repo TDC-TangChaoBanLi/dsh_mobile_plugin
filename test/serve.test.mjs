@@ -137,3 +137,37 @@ test('moves the helper off an external port without colliding with an instance',
     await rm(ctx.dir, { recursive: true, force: true })
   }
 })
+
+test('manual mode uses configured ports without touching Tailscale', async () => {
+  const ctx = await fixture()
+  try {
+    await ctx.state.updateConfig((config) => ({
+      ...config,
+      settings: {
+        ...config.settings,
+        manual: {
+          enabled: true,
+          host: 'manual.ts.net',
+          helperHttpsPort: 10001,
+          instanceHttpsPorts: { aaa111: 10000 },
+        },
+      },
+    }))
+    let tailscaleCalls = 0
+    ctx.env.serveStatus = async () => { tailscaleCalls += 1; throw new Error('must not be called') }
+    const result = await ctx.serve.reconcile({ helperPort: 39765, instances: [{ id: 'aaa111', dshPort: 3080 }] })
+    assert.equal(result.manual, true)
+    assert.equal(result.helperHttpsPort, 10001)
+    assert.equal(result.instancePorts.aaa111, 10000)
+    assert.equal(tailscaleCalls, 0)
+    assert.deepEqual(ctx.added, [])
+    const snapshot = await ctx.serve.snapshot({ helperPort: 39765, instances: [{ id: 'aaa111', dshPort: 3080 }] })
+    assert.equal(snapshot.manual, true)
+    assert.equal(snapshot.helper.targetPort, 39765)
+    assert.equal(snapshot.instances.aaa111.httpsPort, 10000)
+    assert.equal((await ctx.serve.removeOwned()).manual, true)
+    assert.equal(tailscaleCalls, 0)
+  } finally {
+    await rm(ctx.dir, { recursive: true, force: true })
+  }
+})

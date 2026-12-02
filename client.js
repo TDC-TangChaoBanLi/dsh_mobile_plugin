@@ -31,6 +31,22 @@ window.__ModuleLoader__.load({
       setupRetry: '重新检测',
       setupServe: '重建 Serve 映射',
       setupNoTailscale: '未检测到 Tailscale。请先安装并登录与手机相同的 tailnet。',
+      manualTitle: '手动配置访问地址',
+      manualDesc: '当前环境看不到 Tailscale 时，在这里填写外部已经配置好的公网主机和端口。插件不会调用 Tailscale，也不会修改你手动写的 Serve 规则。',
+      manualEnable: '手动模式',
+      manualDisable: '关闭手动模式',
+      manualHost: '公网主机名',
+      manualHostPlaceholder: '例如 desktop.tailxxxx.ts.net',
+      manualHelperPort: 'helper HTTPS 端口',
+      manualInstancePort: '当前实例 HTTPS 端口',
+      manualHelperHttp: 'helper 本地端口（Serve 目标）',
+      manualDshPort: '当前 DSH 端口（Serve 目标）',
+      manualSave: '保存手动配置',
+      manualHint: '需要在有 Tailscale 的机器上为实例和 helper 各写一条 Serve 规则，并确保那台机器能访问这里的两个本地端口。只转发实例端口时，二维码会生成但配对会失败。',
+      manualReady: '手动配置完整，已生成访问链接和二维码。',
+      manualIncomplete: '手动配置还不完整，请补全主机名和两个 HTTPS 端口。',
+      manualCommands: '需要手动执行的 Serve 规则',
+      manualTargetHint: '把 <target-address> 替换成 Tailscale 所在机器能访问到的实例或 helper 地址。',
       envTitle: '环境',
       envPlatform: '平台',
       envShape: '运行形态',
@@ -116,6 +132,10 @@ window.__ModuleLoader__.load({
       'reason.trust-unknown': '无法确认 DSH 的可信域名配置',
       'reason.serve-unavailable': '无法读取 Serve 状态',
       'reason.serve-port-in-use': 'Serve 端口被占用',
+      'reason.manual-host-missing': '手动模式缺少公网主机名',
+      'reason.manual-helper-port-missing': '手动模式缺少 helper HTTPS 端口',
+      'reason.manual-instance-port-missing': '手动模式缺少当前实例 HTTPS 端口',
+      'reason.manual-port-conflict': '手动模式中 helper 和实例使用了同一个 HTTPS 端口',
       'reason.container': '运行在容器中',
       'reason.wsl': '运行在 WSL 中',
       noDefault: '未设置',
@@ -145,6 +165,22 @@ window.__ModuleLoader__.load({
       setupRetry: 'Check again',
       setupServe: 'Rebuild Serve mapping',
       setupNoTailscale: 'Tailscale was not found. Install it and sign in to the same tailnet as your phone.',
+      manualTitle: 'Manual access configuration',
+      manualDesc: 'When this environment cannot see Tailscale, enter the public host and ports configured outside. The plugin will not call Tailscale or change your Serve rules.',
+      manualEnable: 'Manual mode',
+      manualDisable: 'Disable manual mode',
+      manualHost: 'Public host',
+      manualHostPlaceholder: 'e.g. desktop.tailxxxx.ts.net',
+      manualHelperPort: 'Helper HTTPS port',
+      manualInstancePort: 'Current instance HTTPS port',
+      manualHelperHttp: 'Helper local port (Serve target)',
+      manualDshPort: 'Current DSH port (Serve target)',
+      manualSave: 'Save manual configuration',
+      manualHint: 'Create one Serve rule for the instance and one for the helper on the machine that runs Tailscale, and make sure that machine can reach both local ports here. Forwarding only the instance port produces a QR code that cannot pair.',
+      manualReady: 'Manual configuration is complete; access links and QR codes are available.',
+      manualIncomplete: 'Manual configuration is incomplete; fill in the host and both HTTPS ports.',
+      manualCommands: 'Serve rules to create manually',
+      manualTargetHint: 'Replace <target-address> with an address reachable from the machine running Tailscale.',
       envTitle: 'Environment',
       envPlatform: 'Platform',
       envShape: 'Shape',
@@ -230,6 +266,10 @@ window.__ModuleLoader__.load({
       'reason.trust-unknown': 'Cannot confirm DSH trusted-host configuration',
       'reason.serve-unavailable': 'Cannot read Serve status',
       'reason.serve-port-in-use': 'Serve port is in use',
+      'reason.manual-host-missing': 'Manual mode is missing the public host',
+      'reason.manual-helper-port-missing': 'Manual mode is missing the helper HTTPS port',
+      'reason.manual-instance-port-missing': 'Manual mode is missing the current instance HTTPS port',
+      'reason.manual-port-conflict': 'Manual mode uses the same HTTPS port for the helper and the instance',
       'reason.container': 'Running in a container',
       'reason.wsl': 'Running under WSL',
       noDefault: 'None',
@@ -574,7 +614,7 @@ window.__ModuleLoader__.load({
             setup.reasons?.includes('trusted-host-missing')
               ? h('p', { className: 'dshmr-hint', style: { marginTop: 8 } }, t('setupTrustMissing'))
               : null,
-            setup.trust === false && setup.canAutoTrust
+            setup.trust !== true && setup.canAutoTrust
               ? h('div', { className: 'dshmr-actions' },
                 h(Button, { onClick: () => act('trust-host'), disabled: Boolean(busy) }, t('autoTrust')))
               : null,
@@ -595,7 +635,79 @@ window.__ModuleLoader__.load({
               h('div', { className: 'dshmr-actions' }, h(CopyButton, { text: setup.launchCommand, t }))) : null),
         h('div', { className: 'dshmr-actions' },
           h(Button, { onClick: () => act('refresh'), disabled: Boolean(busy) }, busy ? t('busy') : t('setupRetry')),
-          h(Button, { onClick: () => act('install-serve'), disabled: Boolean(busy) }, t('setupServe'))));
+          setup.manual?.enabled
+            ? null
+            : h(Button, { onClick: () => act('install-serve'), disabled: Boolean(busy) }, t('setupServe'))));
+    }
+
+    function ManualCard({ state, busy, act, t }) {
+      const manual = state.setup?.manual || {};
+      const [host, setHost] = useState(manual.host || '');
+      const [helperPort, setHelperPort] = useState(manual.helperHttpsPort ?? '');
+      const [instancePort, setInstancePort] = useState(manual.instanceHttpsPort ?? '');
+      useEffect(() => {
+        setHost(manual.host || '');
+        setHelperPort(manual.helperHttpsPort ?? '');
+        setInstancePort(manual.instanceHttpsPort ?? '');
+      }, [manual.host, manual.helperHttpsPort, manual.instanceHttpsPort]);
+      const save = (enabled) => act('save-manual', {
+        enabled,
+        host,
+        helperHttpsPort: helperPort,
+        instanceHttpsPort: instancePort,
+      });
+      return h(Card, { title: t('manualTitle'), description: t('manualDesc') },
+        h(Row, { label: t('manualEnable') },
+          h(Badge, { tone: manual.enabled ? 'ok' : 'warn' }, manual.enabled ? t('yes') : t('no'))),
+        h('div', { style: { marginTop: 10 } },
+          h('div', { className: 'dshmr-link-label' }, t('manualHost')),
+          h('div', { className: 'dshmr-link-row', style: { marginTop: 4 } },
+            h('input', {
+              className: 'dshmr-input',
+              value: host,
+              placeholder: t('manualHostPlaceholder'),
+              onChange: (event) => setHost(event.target.value),
+            }))),
+        h('div', { className: 'dshmr-link-row', style: { marginTop: 8, alignItems: 'flex-start' } },
+          h('div', { style: { flex: 1, minWidth: 0 } },
+            h('div', { className: 'dshmr-link-label' }, t('manualHelperPort')),
+            h('input', {
+              className: 'dshmr-input',
+              style: { width: '100%', marginTop: 4 },
+              value: helperPort,
+              placeholder: '10001',
+              inputMode: 'numeric',
+              onChange: (event) => setHelperPort(event.target.value),
+            })),
+          h('div', { style: { flex: 1, minWidth: 0 } },
+            h('div', { className: 'dshmr-link-label' }, t('manualInstancePort')),
+            h('input', {
+              className: 'dshmr-input',
+              style: { width: '100%', marginTop: 4 },
+              value: instancePort,
+              placeholder: '10000',
+              inputMode: 'numeric',
+              onChange: (event) => setInstancePort(event.target.value),
+            }))),
+        h(Row, { label: t('manualHelperHttp') }, manual.helperHttpPort ?? '—'),
+        h(Row, { label: t('manualDshPort') }, manual.dshPort ?? '—'),
+        manual.enabled
+          ? h('p', { className: 'dshmr-hint', style: { marginTop: 8 } },
+            manual.ready ? t('manualReady') : t('manualIncomplete'))
+          : h('p', { className: 'dshmr-hint', style: { marginTop: 8 } }, t('manualHint')),
+        manual.enabled && Array.isArray(manual.commands) && manual.commands.length
+          ? h('div', null,
+            h('div', { className: 'dshmr-link-label', style: { marginTop: 10 } }, t('manualCommands')),
+            h('pre', { className: 'dshmr-code' }, manual.commands.join('\n')),
+            h('p', { className: 'dshmr-hint' }, t('manualTargetHint')),
+            h('div', { className: 'dshmr-actions' },
+              h(CopyButton, { text: manual.commands.join('\n'), t })))
+          : null,
+        h('div', { className: 'dshmr-actions' },
+          h(Button, { variant: 'primary', onClick: () => save(true), disabled: Boolean(busy) }, t('manualSave')),
+          manual.enabled
+            ? h(Button, { onClick: () => save(false), disabled: Boolean(busy) }, t('manualDisable'))
+            : null));
     }
 
     function EnvironmentCard({ state, busy, act, t }) {
@@ -795,6 +907,7 @@ window.__ModuleLoader__.load({
         state.error ? h('div', { className: 'dshmr-alert' }, `${t('errorPrefix')}${state.error}`) : null,
         state.busy ? h('div', { className: 'dshmr-hint' }, `${t('busy')} (${state.busy})`) : null,
         h(SetupCard, { state: data, busy, act, t }),
+        h(ManualCard, { state: data, busy, act, t }),
         h(EnvironmentCard, { state: data, busy, act, t }),
         h(MachineCard, { state: data, busy, act, t }),
         h(HelperCard, { state: data, busy, act, t }),

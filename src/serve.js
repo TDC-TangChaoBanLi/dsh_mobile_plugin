@@ -6,6 +6,7 @@
  * rules on a candidate port are never overwritten, and `tailscale serve reset`
  * is never used.
  */
+import { normalizeManual } from './manual.js'
 import { nowIso } from './util.js'
 
 const HIGH_PORT_START = 20000
@@ -43,6 +44,29 @@ export class ServeManager {
     return this.state.withServeLock(async () => {
       await this.state.reloadConfig()
       const config = this.state.config
+      const manual = normalizeManual(config?.settings?.manual)
+      if (manual.enabled) {
+        const instancePorts = {}
+        for (const instance of instances) {
+          const port = manual.instanceHttpsPorts[instance.id]
+          if (Number.isInteger(port)) instancePorts[instance.id] = port
+        }
+        config.ports = {
+          ...config.ports,
+          helperHttps: manual.helperHttpsPort,
+          instances: { ...config.ports.instances, ...instancePorts },
+        }
+        await this.state.saveConfig()
+        return {
+          available: true,
+          manual: true,
+          helperHttpsPort: manual.helperHttpsPort,
+          instancePorts,
+          mappings: [],
+          warnings: manual.host && manual.helperHttpsPort ? [] : ['manual-config-incomplete'],
+          errors: [],
+        }
+      }
       const serveState = await this.state.loadServe()
       const status = await this.env.serveStatus()
       const mappings = status.mappings ?? []
@@ -205,6 +229,10 @@ export class ServeManager {
   /** Remove only rules this plugin recorded and whose target still matches. */
   async removeOwned() {
     return this.state.withServeLock(async () => {
+      await this.state.reloadConfig()
+      if (normalizeManual(this.state.config?.settings?.manual).enabled) {
+        return { ok: true, manual: true, removed: [], skipped: [] }
+      }
       const serveState = await this.state.loadServe()
       const status = await this.env.serveStatus()
       if (!status.ok) {
@@ -233,6 +261,30 @@ export class ServeManager {
   }
 
   async snapshot({ helperPort, instances }) {
+    await this.state.reloadConfig()
+    const manual = normalizeManual(this.state.config?.settings?.manual)
+    if (manual.enabled) {
+      const describe = (kind, key, httpsPort, targetPort) => ({
+        httpsPort,
+        configured: Number.isInteger(httpsPort),
+        targetPort,
+        owned: true,
+        manual: true,
+        error: null,
+      })
+      return {
+        available: true,
+        manual: true,
+        error: null,
+        errorKind: null,
+        helper: describe('helper', 'helper', manual.helperHttpsPort, helperPort),
+        instances: Object.fromEntries(instances.map((instance) => [
+          instance.id,
+          describe('instance', instance.id, manual.instanceHttpsPorts[instance.id] ?? null, instance.dshPort),
+        ])),
+        mappings: [],
+      }
+    }
     const status = await this.env.serveStatus()
     const serveState = await this.state.loadServe()
     const mappings = status.mappings ?? []

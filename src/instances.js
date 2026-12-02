@@ -6,6 +6,7 @@
 import { realpathSync } from 'node:fs'
 import { basename } from 'node:path'
 import { buildTokenUrl, httpsOrigin } from './links.js'
+import { manualForInstance, normalizeManual } from './manual.js'
 import { nowIso, sha256Hex } from './util.js'
 
 export function detectProfile(env = process.env, argv = process.argv) {
@@ -60,14 +61,20 @@ export class InstanceReporter {
   async buildRecord() {
     const config = this.state.config
     const environment = await this.env.refresh()
-    const host = environment.tailscale?.dnsName
-    const httpsPort = config?.ports?.instances?.[this.id] ?? null
+    const manual = normalizeManual(config?.settings?.manual)
+    const currentManual = manualForInstance(manual, this.id)
+    const host = manual.enabled ? currentManual.host : environment.tailscale?.dnsName
+    const httpsPort = manual.enabled
+      ? currentManual.instanceHttpsPort
+      : config?.ports?.instances?.[this.id] ?? null
     let accessUrl = null
     let accessError = null
     try {
       if (host && httpsPort) {
         const authenticated = this.ctx.connection.authenticatedUrl(`http://127.0.0.1:${this.ctx.webServer.port}/`)
         accessUrl = buildTokenUrl(authenticated, httpsOrigin(host, httpsPort))
+      } else if (manual.enabled) {
+        accessError = 'manual-config-incomplete'
       }
     } catch (error) {
       accessError = String(error?.message ?? error)

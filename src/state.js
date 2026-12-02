@@ -6,6 +6,7 @@
 import { promises as fs } from 'node:fs'
 import { hostname, homedir } from 'node:os'
 import { join } from 'node:path'
+import { normalizeManual } from './manual.js'
 import {
   appendJsonLine,
   ensureDir,
@@ -46,6 +47,7 @@ export function defaultConfig({ label = hostname() } = {}) {
       heartbeatMs: 10000,
       preferredHelperHttpsPorts: [443, 8443, 10000],
       tailscaleBin: null,
+      manual: normalizeManual(null),
     },
   }
 }
@@ -297,6 +299,7 @@ function normalizeConfig(value, base) {
       preferredHelperHttpsPorts: Array.isArray(settings.preferredHelperHttpsPorts) && settings.preferredHelperHttpsPorts.length
         ? settings.preferredHelperHttpsPorts.filter(Number.isInteger)
         : base.settings.preferredHelperHttpsPorts,
+      manual: normalizeManual(settings.manual),
     },
   }
 }

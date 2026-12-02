@@ -13,6 +13,7 @@ import { EnvironmentService } from './src/env.js'
 import { SessionTracker } from './src/events.js'
 import { HelperSupervisor } from './src/helper-supervisor.js'
 import { InstanceReporter } from './src/instances.js'
+import { manualForInstance, normalizeManual } from './src/manual.js'
 import { ServeManager } from './src/serve.js'
 import { StateStore } from './src/state.js'
 import { addTrustedHost, liveTrustStatus } from './src/trust.js'
@@ -115,10 +116,14 @@ export async function apply(ctx, config = {}) {
     // through DSH's supported ConfigEditor and restarts only the Connection row.
     if (config.autoTrustHost !== false) {
       void (async () => {
-        const environmentState = await environment.refresh({ force: true })
-        const host = environmentState.tailscale?.dnsName
+        const manual = normalizeManual(state.config?.settings?.manual)
+        const environmentState = manual.enabled ? null : await environment.refresh({ force: true })
+        const host = manual.enabled ? manualForInstance(manual, instance.id).host : environmentState.tailscale?.dnsName
         if (!host || autoTrustAttempted.has(host)) return
-        if (liveTrustStatus(ctx, host, ctx.webServer.port) !== false) return
+        const trustPort = manual.enabled
+          ? manual.instanceHttpsPorts[instance.id] ?? ctx.webServer.port
+          : ctx.webServer.port
+        if (liveTrustStatus(ctx, host, trustPort) !== false) return
         autoTrustAttempted.add(host)
         try {
           const result = await addTrustedHost(ctx, host)

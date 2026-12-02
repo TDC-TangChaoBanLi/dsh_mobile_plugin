@@ -4,6 +4,7 @@
  * admission first; the helper and Tailscale are the only external systems.
  */
 import { buildLaunchCommand, httpsOrigin, isTrustConfigured, permanentUrl } from './links.js'
+import { manualCommands, manualForInstance, normalizeManual, normalizeManualHost, normalizeManualPort } from './manual.js'
 import { makeQr } from './qr.js'
 import { addTrustedHost, liveTrustStatus, trustPatchSnippet } from './trust.js'
 import { redactSecrets, truncate } from './util.js'
@@ -107,9 +108,10 @@ export class PluginApi {
         return { refreshed: true }
       }
       case 'trust-host': {
-        const environment = await this.env.refresh({ force: true })
-        const host = environment.tailscale?.dnsName
-        if (!host) throw new Error('未检测到 Tailscale 域名，无法写入 trusted-host')
+        const manual = normalizeManual(this.state.config?.settings?.manual)
+        const environment = manual.enabled ? null : await this.env.refresh({ force: true })
+        const host = manual.enabled ? manual.host : environment.tailscale?.dnsName
+        if (!host) throw new Error(manual.enabled ? '手动模式尚未填写公网主机名' : '未检测到 Tailscale 域名，无法写入 trusted-host')
         return await addTrustedHost(this.ctx, host)
       }
       case 'set-tailscale-bin': {
@@ -166,6 +168,32 @@ export class PluginApi {
         await this.state.updateConfig((config) => ({ ...config, defaultInstanceId: id }))
         return { defaultInstanceId: id }
       }
+      case 'save-manual': {
+        const enabled = body.enabled === true
+        const host = normalizeManualHost(body.host)
+        const helperHttpsPort = normalizeManualPort(body.helperHttpsPort)
+        const instanceHttpsPort = normalizeManualPort(body.instanceHttpsPort)
+        if (enabled && !host) throw new Error('请填写公网主机名，例如 host.tailnet.ts.net')
+        if (enabled && helperHttpsPort === null) throw new Error('请填写 helper 的 HTTPS 端口')
+        if (enabled && instanceHttpsPort === null) throw new Error('请填写当前实例的 HTTPS 端口')
+        if (enabled && helperHttpsPort === instanceHttpsPort) throw new Error('helper 和实例不能使用同一个 HTTPS 端口')
+        await this.state.updateConfig((config) => {
+          const current = normalizeManual(config.settings?.manual)
+          const instanceHttpsPorts = instanceHttpsPort === null
+            ? current.instanceHttpsPorts
+            : { ...current.instanceHttpsPorts, [this.instance.id]: instanceHttpsPort }
+          return {
+            ...config,
+            settings: {
+              ...config.settings,
+              manual: { enabled, host, helperHttpsPort, instanceHttpsPorts },
+            },
+          }
+        })
+        await this.reconcile()
+        await this.instance.write()
+        return { manual: normalizeManual(this.state.config?.settings?.manual) }
+      }
       case 'install-serve': {
         const result = await this.reconcile()
         return { serve: result }
@@ -176,9 +204,10 @@ export class PluginApi {
       }
       case 'enable-autostart': {
         const target = String(body.target ?? '')
-        const environment = await this.env.refresh()
-        const host = environment.tailscale?.dnsName
-        if (!host) throw new Error('未检测到 Tailscale 域名，无法生成可信启动命令')
+        const manual = normalizeManual(this.state.config?.settings?.manual)
+        const environment = manual.enabled ? null : await this.env.refresh()
+        const host = manual.enabled ? manual.host : environment.tailscale?.dnsName
+        if (!host) throw new Error(manual.enabled ? '手动模式尚未填写公网主机名' : '未检测到 Tailscale 域名，无法生成可信启动命令')
         if (target === 'helper') {
           return await this.autostart.enableHelper({
             helperPath: this.helper.helperPath,
@@ -221,6 +250,8 @@ export class PluginApi {
     const records = await this.state.listInstances()
     const helperStatus = await this.helper.status()
     const helperLive = helperStatus.running ? await this.fetchHelperStatus(config) : null
+    const manual = normalizeManual(config?.settings?.manual)
+    const currentManual = manualForInstance(manual, this.instance.id)
     const serveSnapshot = await this.serve.snapshot({
       helperPort: helperStatus.port,
       instances: records.map((record) => ({ id: record.id, dshPort: record.dshPort })),
@@ -231,28 +262,41 @@ export class PluginApi {
       helper: null,
       instances: {},
     }))
-    const host = environment.tailscale?.dnsName ?? null
-    const helperHttpsPort = config?.ports?.helperHttps ?? null
+    const host = manual.enabled ? currentManual.host : environment.tailscale?.dnsName ?? null
+    const helperHttpsPort = manual.enabled
+      ? currentManual.helperHttpsPort
+      : config?.ports?.helperHttps ?? null
     const adminOrigin = host && helperHttpsPort ? httpsOrigin(host, helperHttpsPort) : null
     const helperPublic = adminOrigin
       ? { url: adminOrigin, permanentUrl: permanentUrl(adminOrigin, config.secret) }
       : null
     const startup = this.ctx.get?.('webStartup')
     const currentRecord = records.find((record) => record.id === this.instance.id) ?? null
-    const currentPort = currentRecord?.httpsPort ?? config?.ports?.instances?.[this.instance.id] ?? null
+    const currentPort = manual.enabled
+      ? currentManual.instanceHttpsPort
+      : currentRecord?.httpsPort ?? config?.ports?.instances?.[this.instance.id] ?? null
     const liveTrust = host && currentPort ? liveTrustStatus(this.ctx, host, currentPort) : null
     const declaredTrust = host && currentPort ? isTrustConfigured(startup, host, currentPort) : null
     const trust = liveTrust ?? declaredTrust
     const setupReasons = []
-    if (!environment.tailscale?.installed) setupReasons.push('tailscale-missing')
-    else if (!environment.tailscale?.running) setupReasons.push('tailscale-not-running')
-    else if (!host) setupReasons.push('tailnet-dns-missing')
+    if (manual.enabled) {
+      if (!currentManual.host) setupReasons.push('manual-host-missing')
+      if (currentManual.helperHttpsPort === null) setupReasons.push('manual-helper-port-missing')
+      if (currentManual.instanceHttpsPort === null) setupReasons.push('manual-instance-port-missing')
+      if (currentManual.helperHttpsPort !== null && currentManual.helperHttpsPort === currentManual.instanceHttpsPort) {
+        setupReasons.push('manual-port-conflict')
+      }
+    } else {
+      if (!environment.tailscale?.installed) setupReasons.push('tailscale-missing')
+      else if (!environment.tailscale?.running) setupReasons.push('tailscale-not-running')
+      else if (!host) setupReasons.push('tailnet-dns-missing')
+      if (serveSnapshot.available === false) setupReasons.push(serveSnapshot.errorKind ?? 'serve-unavailable')
+      for (const error of this.serve.last?.errors ?? []) {
+        if (error?.kind) setupReasons.push(error.kind)
+      }
+    }
     if (host && trust === false) setupReasons.push('trusted-host-missing')
     if (host && trust === null) setupReasons.push('trust-unknown')
-    if (serveSnapshot.available === false) setupReasons.push(serveSnapshot.errorKind ?? 'serve-unavailable')
-    for (const error of this.serve.last?.errors ?? []) {
-      if (error?.kind) setupReasons.push(error.kind)
-    }
     const launchCommand = host && trust === false
       ? buildLaunchCommand({ profile: this.instance.profile, argv: process.argv, host })
       : null
@@ -260,7 +304,9 @@ export class PluginApi {
     const helperInstanceById = new Map((helperLive?.instances ?? []).map((item) => [item.id, item]))
     const instances = records.map((record) => {
       const live = helperInstanceById.get(record.id)
-      const httpsPort = config?.ports?.instances?.[record.id] ?? record.httpsPort ?? null
+      const httpsPort = manual.enabled
+        ? manual.instanceHttpsPorts[record.id] ?? null
+        : config?.ports?.instances?.[record.id] ?? record.httpsPort ?? null
       const instanceOrigin = host && httpsPort ? httpsOrigin(host, httpsPort) : null
       const instancePermanent = adminOrigin && config?.secret
         ? permanentUrl(adminOrigin, config.secret, record.id)
@@ -329,6 +375,16 @@ export class PluginApi {
         launchCommand,
         tailnetHost: host,
         serveAvailable: serveSnapshot.available,
+        manual: {
+          enabled: manual.enabled,
+          host: currentManual.host,
+          helperHttpsPort: currentManual.helperHttpsPort,
+          instanceHttpsPort: currentManual.instanceHttpsPort,
+          helperHttpPort: helperStatus.port,
+          dshPort: currentRecord?.dshPort ?? this.ctx.webServer.port,
+          ready: currentManual.ready,
+          commands: manualCommands(manual, this.instance.id, helperStatus.port, currentRecord?.dshPort ?? this.ctx.webServer.port),
+        },
       },
       currentInstanceId: this.instance.id,
       instances,

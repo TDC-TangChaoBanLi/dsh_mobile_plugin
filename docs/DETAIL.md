@@ -95,6 +95,53 @@ helper.json         helper 进程信息
 autostart.json     自启记录
 ```
 
+## 手动模式
+
+有些环境里 DSH 看不到 Tailscale，例如 Windows 上运行 Tailscale、WSL 里运行 `dsh web`。
+此时插件无法自动探测 tailnet 或写 Serve。手动模式用于这种情况：在插件页面填写外部已经
+配置好的公网信息，插件用它生成永久入口、实例直达链接和二维码，但**不会调用 Tailscale**。
+
+需要填写：
+
+- 公网主机名，例如 `desktop.tailxxxx.ts.net`；
+- helper 的 HTTPS 端口（外部 Serve 使用的端口）；
+- 当前实例的 HTTPS 端口（外部 Serve 使用的端口）。
+
+插件页面还会显示：
+
+- helper 本地端口（helper 实际监听的端口，Serve 目标要指向它）；
+- 当前 DSH 端口（实例 Serve 目标要指向它）；
+- 需要在有 Tailscale 的机器上执行的两条 Serve 规则。
+
+两条规则都必须存在：
+
+```text
+https://<公网主机>:<helper HTTPS 端口> -> http://<target-address>:<helper 本地端口>
+https://<公网主机>:<实例 HTTPS 端口> -> http://<target-address>:<当前 DSH 端口>
+```
+
+只转发实例端口时，二维码会生成，但 App 无法通过 helper 完成配对。`target-address` 必须是
+Tailscale 所在机器能够访问到的地址；如果目标机器访问不到 WSL/容器里的回环端口，需要先做
+端口转发或使用 mirrored 网络。
+
+手动模式下：
+
+- 不会执行 `tailscale status` 或 `tailscale serve`；
+- 不会自动删除外部 Serve 规则；
+- 每个实例单独填写自己的实例 HTTPS 端口；helper 端口是整台机器共享的；
+- 关闭手动模式后恢复自动探测和 Serve 对账。
+
+手动配置保存在 `config.json` 的 `settings.manual`：
+
+```json
+{
+  "enabled": true,
+  "host": "desktop.tailxxxx.ts.net",
+  "helperHttpsPort": 10001,
+  "instanceHttpsPorts": { "<实例 id>": 10000 }
+}
+```
+
 ## 已知限制
 
 - 真实远程访问依赖 Tailscale 已安装且登录；插件不会替你安装或登录。
