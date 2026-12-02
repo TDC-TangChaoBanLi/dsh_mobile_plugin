@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import test from 'node:test'
-import { mapTurnEnd, SessionTracker } from '../src/events.js'
+import { mapTurnEnd, mapUserWait, SessionTracker } from '../src/events.js'
 
 function fakeContext() {
   const emitter = new EventEmitter()
@@ -11,6 +11,9 @@ function fakeContext() {
       on(name, listener) {
         emitter.on(name, listener)
         return () => emitter.off(name, listener)
+      },
+      get() {
+        return undefined
       },
     },
   }
@@ -63,4 +66,87 @@ test('does not notify for subagent sessions', () => {
     tracker.detach()
     resolve()
   }))
+})
+
+test('maps user-waiting events', () => {
+  assert.deepEqual(
+    mapUserWait({ type: 'tool/call', data: { name: 'ask_user_question' } }),
+    { reason: 'question', toolName: 'ask_user_question' },
+  )
+  assert.deepEqual(
+    mapUserWait({ type: 'tool/call', data: { name: 'exit_plan_mode' } }),
+    { reason: 'plan', toolName: 'exit_plan_mode' },
+  )
+  assert.deepEqual(
+    mapUserWait({ type: 'tool/ptc-dispatch-start', data: { name: 'ask_user_question' } }),
+    { reason: 'question', toolName: 'ask_user_question' },
+  )
+  assert.equal(mapUserWait({ type: 'tool/call', data: { name: 'bash' } }), null)
+  assert.deepEqual(
+    mapUserWait({ type: 'approval/asked', data: { toolName: 'bash' } }, 'ask'),
+    { reason: 'approval', toolName: 'bash' },
+  )
+  assert.equal(mapUserWait({ type: 'approval/asked', data: { toolName: 'bash' } }, 'never'), null)
+})
+
+test('appends waiting events for questions, plans and approvals', async () => {
+  const { emitter, ctx } = fakeContext()
+  const events = []
+  const tracker = new SessionTracker({
+    ctx,
+    state: { appendEvent: async (event) => events.push(event) },
+    instance: { id: 'abc123def456', name: () => 'web · demo' },
+  })
+  tracker.attach()
+  const session = { id: 'session-1' }
+  emitter.emit('session/event', session, { type: 'tool/call', data: { name: 'ask_user_question' } })
+  emitter.emit('session/event', session, { type: 'tool/call', data: { name: 'exit_plan_mode' } })
+  emitter.emit('session/event', session, { type: 'approval/asked', data: { id: 'a1', toolName: 'bash' } })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(
+    events.map((event) => [event.type, event.reason, event.toolName]),
+    [
+      ['session.waiting', 'question', 'ask_user_question'],
+      ['session.waiting', 'plan', 'exit_plan_mode'],
+      ['session.waiting', 'approval', 'bash'],
+    ],
+  )
+  tracker.detach()
+})
+
+test('skips approval waits rejected by a never policy', async () => {
+  const { emitter, ctx } = fakeContext()
+  ctx.get = () => ({ config: { policy: 'ask' }, overrideOf: () => 'never' })
+  const events = []
+  const tracker = new SessionTracker({
+    ctx,
+    state: { appendEvent: async (event) => events.push(event) },
+    instance: { id: 'abc123def456', name: () => 'web · demo' },
+  })
+  tracker.attach()
+  emitter.emit('session/event', { id: 'session-1' }, {
+    type: 'approval/asked',
+    data: { id: 'a1', toolName: 'bash' },
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(events.length, 0)
+  tracker.detach()
+})
+
+test('does not emit waiting events for subagent sessions', async () => {
+  const { emitter, ctx } = fakeContext()
+  const events = []
+  const tracker = new SessionTracker({
+    ctx,
+    state: { appendEvent: async (event) => events.push(event) },
+    instance: { id: 'abc123def456', name: () => 'web · demo' },
+  })
+  tracker.attach()
+  emitter.emit('session/event', { id: 'sub-1', parentSession: 'parent' }, {
+    type: 'tool/call',
+    data: { name: 'ask_user_question' },
+  })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.equal(events.length, 0)
+  tracker.detach()
 })

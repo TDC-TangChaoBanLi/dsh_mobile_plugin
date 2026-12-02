@@ -26,7 +26,25 @@ window.__ModuleLoader__.load({
       autoTrustHint: '写入当前 profile 的 connection.trustedHosts；连接会短暂重连，之后每次启动都无需再加 --trusted-host。',
       trustReady: '已信任 tailnet 域名，启动时无需再加 --trusted-host。',
       operatorHint: 'Tailscale Serve 需要操作员权限。执行一次：sudo tailscale set --operator=$USER，然后点“重新检测”。',
-      httpsHint: '请先在 Tailscale 管理后台启用 HTTPS 证书，并确认 MagicDNS 正常。',
+      httpsHint: '请按下方“Tailscale 控制台配置”开启 MagicDNS 和 HTTPS 证书。',
+      consoleTitle: 'Tailscale 控制台配置',
+      consoleDesc: 'MagicDNS 和 HTTPS 证书只能在 Tailscale 控制台启用；插件只检测状态并写 Serve 规则，不会修改控制台。控制台文字可能随版本变化，以 MagicDNS 和 HTTPS Certificates 区域为准。',
+      consoleAdmin: 'Tailscale 控制台',
+      consoleDns: 'DNS 页面（MagicDNS 与 HTTPS 证书）',
+      consoleMachines: '设备列表（查看 DNS 名称和在线状态）',
+      consoleAcl: '访问控制（可选）',
+      consoleStep1: '打开 DNS 页面，确认 MagicDNS 已开启；没有就打开开关，页面有 Save 按钮时点保存。',
+      consoleStep2: '在同一页面的 HTTPS Certificates 区域点 Enable HTTPS，并按提示确认；按钮不可用时先完成 MagicDNS。',
+      consoleStep3: '打开设备列表，找到运行 DSH 的机器，确认状态为 Connected；点开机器可以看到 DNS 名称，形如 <机器名>.<tailnet>.ts.net。',
+      consoleStep4: '如果修改过访问控制，确认手机设备可以访问这台机器和实际使用的 Serve 端口；默认 allow all 不需要修改。',
+      consoleStep5: '回到本页点“重新检测”或“重建 Serve 映射”。',
+      consoleHintHttps: '检测到 tailnet 未启用 HTTPS 证书：请按第 1–2 步开启 MagicDNS 和 HTTPS。',
+      consoleHintDns: '没有读到 tailnet DNS 名称：确认 MagicDNS 已开启，并确认主机上的 Tailscale 已登录。',
+      consoleHintLogin: '主机上的 Tailscale 未登录：先在主机执行 tailscale up，登录与手机相同的账号。',
+      consoleHintOffline: '设备列表里这台机器不在线：先在主机启动 Tailscale，确认状态为 Connected。',
+      consoleHintMissing: '当前环境找不到 tailscale 命令：先在主机安装 Tailscale；容器或 WSL 看不到宿主机 Tailscale 时改用手动模式。',
+      consoleHintPermission: 'Serve 写入需要操作员权限，这不是控制台设置：在 Linux 主机执行 sudo tailscale set --operator=$USER。',
+      consoleHintContainer: '容器里看不到宿主机的 Tailscale：改用手动模式，或在容器内安装并登录 Tailscale。',
       setupCommand: '启动命令',
       setupRetry: '重新检测',
       setupServe: '重建 Serve 映射',
@@ -160,7 +178,25 @@ window.__ModuleLoader__.load({
       autoTrustHint: 'Adds the hostname to this profile’s connection.trustedHosts. The connection reconnects briefly; later starts need no --trusted-host.',
       trustReady: 'The tailnet hostname is trusted; no --trusted-host is needed at startup.',
       operatorHint: 'Tailscale Serve needs operator permission. Run once: sudo tailscale set --operator=$USER, then press Check again.',
-      httpsHint: 'Enable HTTPS certificates in the Tailscale admin console and confirm MagicDNS first.',
+      httpsHint: 'Use the Tailscale console steps below to enable MagicDNS and HTTPS certificates.',
+      consoleTitle: 'Tailscale console setup',
+      consoleDesc: 'MagicDNS and HTTPS certificates are enabled only in the Tailscale console. The plugin only reads status and writes Serve rules; it never changes the console. Labels may vary by console version; look for MagicDNS and HTTPS Certificates.',
+      consoleAdmin: 'Tailscale console',
+      consoleDns: 'DNS page (MagicDNS and HTTPS certificates)',
+      consoleMachines: 'Machines (DNS name and online state)',
+      consoleAcl: 'Access controls (optional)',
+      consoleStep1: 'Open the DNS page and confirm MagicDNS is enabled. Turn it on if needed, then save if the page shows a Save button.',
+      consoleStep2: 'In the HTTPS Certificates section on the same page, select Enable HTTPS and confirm. If the button is unavailable, finish MagicDNS first.',
+      consoleStep3: 'Open Machines, find the machine running DSH, and confirm it is Connected. Open the machine to see its DNS name, such as <machine>.<tailnet>.ts.net.',
+      consoleStep4: 'If you customized access controls, confirm the phone can reach this machine and the Serve ports in use. The default allow-all policy needs no change.',
+      consoleStep5: 'Return here and select Check again or Rebuild Serve mapping.',
+      consoleHintHttps: 'HTTPS certificates are not enabled on this tailnet. Follow steps 1-2 to enable MagicDNS and HTTPS.',
+      consoleHintDns: 'No tailnet DNS name was read. Confirm MagicDNS is enabled and the host is signed in to Tailscale.',
+      consoleHintLogin: 'Tailscale on the host is not signed in. Run tailscale up on the host and use the same account as the phone.',
+      consoleHintOffline: 'This machine is not online in Machines. Start Tailscale on the host and confirm it is Connected.',
+      consoleHintMissing: 'The tailscale command was not found. Install Tailscale on the host; in a container or WSL without host Tailscale, use manual mode.',
+      consoleHintPermission: 'Writing Serve rules needs operator permission; this is not a console setting. On Linux run sudo tailscale set --operator=$USER.',
+      consoleHintContainer: 'This container cannot see the host tailnet. Use manual mode, or install and sign in to Tailscale inside the container.',
       setupCommand: 'Launch command',
       setupRetry: 'Check again',
       setupServe: 'Rebuild Serve mapping',
@@ -640,6 +676,38 @@ window.__ModuleLoader__.load({
             : h(Button, { onClick: () => act('install-serve'), disabled: Boolean(busy) }, t('setupServe'))));
     }
 
+    function TailscaleConsoleCard({ state, t }) {
+      const reasons = Array.isArray(state.setup?.reasons) ? state.setup.reasons : [];
+      const hintKey = reasons.includes('tailscale-login-required') ? 'consoleHintLogin'
+        : reasons.includes('tailscale-not-running') || reasons.includes('tailscale-offline')
+          ? 'consoleHintOffline'
+          : reasons.includes('tailscale-missing') ? 'consoleHintMissing'
+            : reasons.includes('tailscale-https-disabled') ? 'consoleHintHttps'
+              : reasons.includes('tailnet-dns-missing') ? 'consoleHintDns'
+                : reasons.includes('tailscale-permission') ? 'consoleHintPermission'
+                  : reasons.includes('container-without-tailscale') ? 'consoleHintContainer'
+                    : null;
+      const link = (label, href) => h('div', { className: 'dshmr-linkbox', key: href },
+        h('div', { className: 'dshmr-link-label' }, label),
+        h('div', { className: 'dshmr-link-row' },
+          h('a', {
+            className: 'dshmr-link',
+            href,
+            target: '_blank',
+            rel: 'noreferrer noopener',
+            style: { color: 'inherit', textDecoration: 'none', whiteSpace: 'normal', overflowWrap: 'anywhere' },
+          }, href),
+          h(CopyButton, { text: href, t })));
+      return h(Card, { title: t('consoleTitle'), description: t('consoleDesc') },
+        hintKey ? h('div', { className: 'dshmr-alert', style: { marginBottom: 10 } }, t(hintKey)) : null,
+        h('ol', { style: { margin: '4px 0 0', paddingLeft: 20 } },
+          [1, 2, 3, 4, 5].map((step) => h('li', { key: step }, t(`consoleStep${step}`)))),
+        link(t('consoleAdmin'), 'https://login.tailscale.com/admin'),
+        link(t('consoleDns'), 'https://login.tailscale.com/admin/dns'),
+        link(t('consoleMachines'), 'https://login.tailscale.com/admin/machines'),
+        link(t('consoleAcl'), 'https://login.tailscale.com/admin/acls'));
+    }
+
     function ManualCard({ state, busy, act, t }) {
       const manual = state.setup?.manual || {};
       const [host, setHost] = useState(manual.host || '');
@@ -907,6 +975,7 @@ window.__ModuleLoader__.load({
         state.error ? h('div', { className: 'dshmr-alert' }, `${t('errorPrefix')}${state.error}`) : null,
         state.busy ? h('div', { className: 'dshmr-hint' }, `${t('busy')} (${state.busy})`) : null,
         h(SetupCard, { state: data, busy, act, t }),
+        !data.setup?.manual?.enabled ? h(TailscaleConsoleCard, { state: data, t }) : null,
         h(ManualCard, { state: data, busy, act, t }),
         h(EnvironmentCard, { state: data, busy, act, t }),
         h(MachineCard, { state: data, busy, act, t }),

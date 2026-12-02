@@ -9,7 +9,7 @@
 - 每个实例展示永久入口和带当前 token 的直达链接，附二维码与复制按钮。
 - 机器级永久入口 `/p/<secret>/` 由 helper 302 到当前有效 token；DSH 重启后链接仍可用。
 - helper 独立于 DSH 运行，只提供状态、token、事件流和重定向；没有远程写接口。
-- 采集会话完成/异常与实例上下线事件，供 Android App 通知。
+- 采集会话完成/异常、等待用户处理（提问、计划审阅、授权）与实例上下线事件，供 Android App 通知。
 - 可选 Linux systemd 用户单元自启；其他平台给出手动配置说明。
 - Tailscale 缺失、权限不足、HTTPS 未启用、容器无法操作宿主机时明确降级，不假装成功。
 
@@ -65,6 +65,17 @@ Tailscale Serve 的权限准备按系统区分：
 4. 手机连接 Tailscale 后打开永久入口，保存为书签/主屏幕。
 5. Android App 扫描机器级二维码配对；之后从仪表盘进入实例。
 
+### Tailscale 控制台
+
+MagicDNS 和 HTTPS 证书只能在 Tailscale 控制台启用，插件只检测状态，不会修改控制台：
+
+1. 打开 <https://login.tailscale.com/admin/dns>，在 **MagicDNS** 区域开启开关并保存。
+2. 在同一页面的 **HTTPS Certificates** 区域点 **Enable HTTPS**，按提示确认；按钮不可用时先完成 MagicDNS。
+3. 打开 <https://login.tailscale.com/admin/machines>，确认运行 DSH 的机器在线；点开机器可以看到 DNS 名称，形如 `<机器名>.<tailnet>.ts.net`。
+4. 自定义过访问控制时，在 <https://login.tailscale.com/admin/acls> 确认手机可以访问这台机器和实际使用的 Serve 端口；默认 allow all 不需要修改。
+
+非手动模式下，插件设置页的“Tailscale 控制台配置”卡片会显示同样的步骤、直达链接和当前检测到的缺失项。
+
 ## 安全模型
 
 - 只通过 tailnet 暴露；不使用 Funnel、不开放公网。
@@ -94,6 +105,14 @@ events.jsonl       会话/实例事件
 helper.json         helper 进程信息
 autostart.json     自启记录
 ```
+
+`events.jsonl` 当前包含：
+
+- `session.completed`：会话正常结束；
+- `session.anomaly`：会话异常结束；
+- `session.waiting`：会话等待用户处理，`reason` 为 `question`（回答问题）、`plan`（审阅计划）或 `approval`（授权确认）；
+- `instance.online` / `instance.offline`：实例上下线；
+- `helper.started`：helper 启动。
 
 ## 手动模式
 

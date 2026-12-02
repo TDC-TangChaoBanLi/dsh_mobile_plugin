@@ -1,15 +1,43 @@
 /**
- * Session lifecycle collection. Only turn boundaries produce notification
- * events; token-level streaming never enters the event log.
+ * Session lifecycle collection. Turn boundaries and states that pause for the
+ * user produce notification events; token-level streaming never enters the log.
  */
 import { nowIso } from './util.js'
 
 const ANOMALY_REASONS = new Set(['error', 'aborted', 'max-tokens', 'interrupted'])
 
+/** Tools whose execution pauses the session until the human answers or reviews a plan. */
+const WAITING_TOOL_REASONS = new Map([
+  ['ask_user_question', 'question'],
+  ['exit_plan_mode', 'plan'],
+])
+
 export function mapTurnEnd(reason) {
   const kind = reason && typeof reason === 'object' ? String(reason.kind ?? '') : String(reason ?? '')
   if (kind === 'completed') return 'session.completed'
   if (ANOMALY_REASONS.has(kind)) return 'session.anomaly'
+  return null
+}
+
+/**
+ * Map a session event to a waiting reason when the turn is paused for the user.
+ *
+ * @param event DSH session event.
+ * @param approvalPolicy effective approval policy for `approval/asked`; `'never'`
+ *   rejects requests without waiting, so it produces no notification.
+ * @returns `{ reason, toolName }` or null.
+ */
+export function mapUserWait(event, approvalPolicy) {
+  const type = event?.type
+  if (type === 'tool/call' || type === 'tool/ptc-dispatch-start') {
+    const name = String(event?.data?.name ?? '')
+    const reason = WAITING_TOOL_REASONS.get(name)
+    return reason ? { reason, toolName: name } : null
+  }
+  if (type === 'approval/asked') {
+    if (approvalPolicy === 'never') return null
+    return { reason: 'approval', toolName: String(event?.data?.toolName ?? '') }
+  }
   return null
 }
 
@@ -79,6 +107,11 @@ export class SessionTracker {
       this.touch()
       return
     }
+    if (type === 'tool/call' || type === 'tool/ptc-dispatch-start' || type === 'approval/asked') {
+      this.touch()
+      this.onWaitingEvent(session, id, event)
+      return
+    }
     if (type !== 'turn/end') {
       this.touch()
       return
@@ -90,12 +123,59 @@ export class SessionTracker {
     // Subagent sessions (delegated work) complete constantly; they still
     // contribute to active counts but do not raise user notifications.
     if (session && session.parentSession) return
-    this.state.appendEvent({
+    this.appendEvent({
       type: mapped,
-      instanceId: this.instance.id,
-      instanceName: this.instance.name(),
       sessionId: id,
       reason: String(event?.data?.reason?.kind ?? 'unknown'),
+    })
+  }
+
+  /**
+   * Emit a waiting event when a tool call or approval request pauses the session.
+   *
+   * @param session owning session.
+   * @param id session id.
+   * @param event DSH session event.
+   */
+  onWaitingEvent(session, id, event) {
+    if (session && session.parentSession) return
+    const approvalPolicy = event.type === 'approval/asked' ? this.approvalPolicy(session) : undefined
+    const wait = mapUserWait(event, approvalPolicy)
+    if (!wait) return
+    this.appendEvent({
+      type: 'session.waiting',
+      sessionId: id,
+      reason: wait.reason,
+      toolName: wait.toolName || null,
+    })
+  }
+
+  /**
+   * Read the approval policy of a session without depending on a hard import.
+   *
+   * @param session owning session.
+   * @returns `'ask'`, `'never'`, or the fallback `'ask'`.
+   */
+  approvalPolicy(session) {
+    try {
+      const approval = this.ctx.get?.('approval')
+      return approval?.overrideOf?.(session) ?? approval?.config?.policy ?? 'ask'
+    } catch (error) {
+      this.logger.warn?.(`[dsh-mobile] could not read approval policy: ${String(error)}`)
+      return 'ask'
+    }
+  }
+
+  /**
+   * Append a notification event with this instance's identity.
+   *
+   * @param event event payload without machine/instance fields.
+   */
+  appendEvent(event) {
+    this.state.appendEvent({
+      instanceId: this.instance.id,
+      instanceName: this.instance.name(),
+      ...event,
     }).catch((error) => {
       this.logger.warn?.(`[dsh-mobile] could not append session event: ${String(error)}`)
     })
