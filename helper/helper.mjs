@@ -11,7 +11,7 @@ import { createServer } from 'node:http'
 import { connect } from 'node:net'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { appendJsonLine, nowIso, randomId, readJson } from '../src/util.js'
+import { appendJsonLine, nowIso, randomId, readJson, writeJsonAtomic } from '../src/util.js'
 
 const VERSION = process.env.DSH_MOBILE_HELPER_VERSION || '0.1.0'
 const JSON_HEADERS = {
@@ -28,6 +28,54 @@ function parseArgs(argv) {
   }
   if (!result.stateDir) throw new Error('helper requires --state-dir')
   return result
+}
+
+/**
+ * 绑定一个 HTTP 服务并在监听成功后返回。
+ * @param server - 要绑定的 http.Server。
+ * @param port - 首选 TCP 端口；传 0 表示由操作系统选择。
+ * @param host - 要绑定的回环地址。
+ * @returns 绑定失败时以原始错误拒绝的 Promise。
+ */
+function listen(server, port, host) {
+  return new Promise((resolve, reject) => {
+    const onError = (error) => {
+      server.off('listening', onListening)
+      reject(error)
+    }
+    const onListening = () => {
+      server.off('error', onError)
+      resolve()
+    }
+    server.once('error', onError)
+    server.once('listening', onListening)
+    server.listen(port, host)
+  })
+}
+
+/**
+ * 公布进程号和实际监听端口，使 DSH 的守护逻辑在端口自动回退后仍能检查
+ * 正确的端口。
+ */
+async function publishHelperState(stateDir, { port, startedAt }) {
+  await writeJsonAtomic(join(stateDir, 'helper.json'), {
+    v: 1,
+    pid: process.pid,
+    port,
+    version: VERSION,
+    startedAt,
+  })
+}
+
+/** 仅在记录仍属于当前进程时删除它，避免误删其他 helper 的记录。 */
+async function clearPublishedHelperState(stateDir) {
+  const path = join(stateDir, 'helper.json')
+  try {
+    const current = await readJson(path)
+    if (current?.pid === process.pid) await fs.rm(path, { force: true })
+  } catch {
+    // No published state, or it already belongs to another process.
+  }
 }
 
 function safeEqual(actual, expected) {
@@ -434,12 +482,21 @@ export async function createHelper(options) {
   })
 
   server.keepAliveTimeout = 5000
-  await new Promise((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(options.port ?? 0, options.host ?? '127.0.0.1', resolve)
-  })
+  const host = options.host ?? '127.0.0.1'
+  const preferredPort = Number.isInteger(options.port) && options.port > 0 ? options.port : 0
+  try {
+    await listen(server, preferredPort, host)
+  } catch (error) {
+    if (!preferredPort || error?.code !== 'EADDRINUSE') throw error
+    // 首选端口在规划与实际绑定之间被其他 DSH 实例或进程占用，
+    // 改由操作系统选择一个空闲端口。
+    logger.warn?.(`[dsh-mobile-helper] port ${preferredPort} is already in use; selecting a free port`)
+    await listen(server, 0, host)
+  }
   const address = server.address()
   options.actualPort = typeof address === 'object' && address ? address.port : options.port
+  const startedAt = nowIso()
+  await publishHelperState(stateDir, { port: options.actualPort, startedAt })
   await appendJsonLine(eventsPath, {
     v: 1,
     id: randomId(),
@@ -466,6 +523,7 @@ export async function createHelper(options) {
       subscribers.clear()
       if (refreshTimer) clearInterval(refreshTimer)
       await new Promise((resolve) => server.close(resolve))
+      await clearPublishedHelperState(stateDir)
     },
     status: () => buildStatus({ headers: {}, socket: {} }),
     readEvents: (since, limit) => readEvents(eventsPath, since, limit),

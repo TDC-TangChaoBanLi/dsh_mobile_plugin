@@ -173,6 +173,15 @@ export class StateStore {
     return withFileLock(join(this.locksDir, 'serve.lock'), 20000, fn)
   }
 
+  /**
+   * 让共享同一状态目录的所有 DSH 实例串行启动 helper。
+   * 没有这把锁时，两个实例可能同时选中同一个空闲端口，并在各自的 helper
+   * 公布实际端口之前互相覆盖。
+   */
+  async withHelperLock(fn) {
+    return withFileLock(join(this.locksDir, 'helper.lock'), 30000, fn)
+  }
+
   async loadHelperState() {
     return readJson(join(this.dir, HELPER_FILE), null)
   }

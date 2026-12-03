@@ -87,6 +87,23 @@ test('exposes health, status, auth, redirects and events', async () => {
   }
 })
 
+test('falls back to a free port when the preferred port is occupied', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-mobile-helper-port-'))
+  const blocker = createServer((socket) => socket.end())
+  await new Promise((resolve) => blocker.listen(0, '127.0.0.1', resolve))
+  const occupied = blocker.address().port
+  const helper = await createHelper({ stateDir: dir, port: occupied, logger: { warn() {} } })
+  try {
+    assert.notEqual(helper.port, occupied)
+    const health = await fetch(`http://127.0.0.1:${helper.port}/healthz`)
+    assert.equal(health.status, 200)
+  } finally {
+    await helper.close()
+    await new Promise((resolve) => blocker.close(resolve))
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
 test('streams SSE and enforces secret rotation', async () => {
   const ctx = await setup()
   const base = `http://127.0.0.1:${ctx.helper.port}`

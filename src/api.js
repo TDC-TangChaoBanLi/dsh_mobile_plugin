@@ -249,7 +249,8 @@ export class PluginApi {
     const config = this.state.config
     const records = await this.state.listInstances()
     const helperStatus = await this.helper.status()
-    const helperLive = helperStatus.running ? await this.fetchHelperStatus(config) : null
+    const helperHealthy = helperStatus.running ? await this.helper.healthy() : false
+    const helperLive = helperHealthy ? await this.fetchHelperStatus(config) : null
     const manual = normalizeManual(config?.settings?.manual)
     const currentManual = manualForInstance(manual, this.instance.id)
     const serveSnapshot = await this.serve.snapshot({
@@ -279,6 +280,10 @@ export class PluginApi {
     const declaredTrust = host && currentPort ? isTrustConfigured(startup, host, currentPort) : null
     const trust = liveTrust ?? declaredTrust
     const setupReasons = []
+    // helper 是访问链路的一部分：它未运行或不可达时，永久入口和 App 配对
+    // 都会失败，因此必须反映到顶部接入状态。
+    if (!helperStatus.running) setupReasons.push('helper-not-running')
+    else if (!helperHealthy) setupReasons.push('helper-unreachable')
     if (manual.enabled) {
       if (!currentManual.host) setupReasons.push('manual-host-missing')
       if (currentManual.helperHttpsPort === null) setupReasons.push('manual-helper-port-missing')
@@ -346,6 +351,7 @@ export class PluginApi {
 
     const helperInfo = {
       ...helperStatus,
+      healthy: helperHealthy,
       httpsPort: helperHttpsPort,
       origin: adminOrigin,
       logTail: (await this.helper.logTail(60)).map((line) => redactSecrets(truncate(line, 400))),
