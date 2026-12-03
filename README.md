@@ -51,10 +51,12 @@ DSH 每次启动都会生成新的进程 token。插件不会把 token 固定下
 
 永久入口里固定的是每台机器的配对密钥，不是 DSH token。它相当于一把 bearer 凭据，应当按密码对待；泄露后在页面轮换密钥即可让所有旧链接失效。
 
-更完整的说明见总仓库文档：
+完整的原理、四个端口、Windows/Linux/容器/WSL 教程、手动配置和手机连接说明见 [docs/DETAIL.md](docs/DETAIL.md)。总仓库文档：
 
-- <https://github.com/TDC-TangChaoBanLi/dsh_mobile_web/blob/main/docs/access-and-token.md>
+- <https://github.com/TDC-TangChaoBanLi/dsh_mobile_web>
 - <https://github.com/TDC-TangChaoBanLi/dsh_mobile_web/blob/main/docs/install.md>
+- <https://github.com/TDC-TangChaoBanLi/dsh_mobile_web/blob/main/docs/access-and-token.md>
+- Android App 源码：<https://github.com/TDC-TangChaoBanLi/dsh_mobile_app>
 
 ## 开发
 
