@@ -128,9 +128,11 @@ export function isObject(value) {
 /** Remove pairing secrets and launch tokens from any text before logging. */
 export function redactSecrets(text) {
   return String(text)
+    .replace(/\/dsh\/v\d+\/p\/[A-Za-z0-9_-]{20,}\//g, '/dsh/vN/p/***/')
     .replace(/\/p\/[A-Za-z0-9_-]{20,}\//g, '/p/***/')
     .replace(/([?&]token=)[A-Za-z0-9_-]+/g, '$1***')
     .replace(/(Authorization:\s*Bearer\s+)[A-Za-z0-9._-]+/gi, '$1***')
+    .replace(/(X-DSH-Mobile-Secret:\s*)[A-Za-z0-9._-]+/gi, '$1***')
     .replace(/("secret"\s*:\s*")[^"]+(")/g, '$1***$2')
 }
 

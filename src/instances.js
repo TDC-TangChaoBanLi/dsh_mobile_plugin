@@ -5,8 +5,8 @@
  */
 import { realpathSync } from 'node:fs'
 import { basename } from 'node:path'
-import { buildTokenUrl, httpsOrigin } from './links.js'
-import { manualForInstance, normalizeManual } from './manual.js'
+import { buildTokenUrl, permanentUrl } from './links.js'
+import { helperBase, instanceOrigin, routeOrigin } from './routes.js'
 import { nowIso, sha256Hex } from './util.js'
 
 export function detectProfile(env = process.env, argv = process.argv) {
@@ -61,20 +61,35 @@ export class InstanceReporter {
   async buildRecord() {
     const config = this.state.config
     const environment = await this.env.refresh()
-    const manual = normalizeManual(config?.settings?.manual)
-    const currentManual = manualForInstance(manual, this.id)
-    const host = manual.enabled ? currentManual.host : environment.tailscale?.dnsName
-    const httpsPort = manual.enabled
-      ? currentManual.instanceHttpsPort
-      : config?.ports?.instances?.[this.id] ?? null
+    const routes = Array.isArray(config?.settings?.routes) ? config.settings.routes : []
+    const dnsName = environment.tailscale?.dnsName ?? null
+    const instancePath = config?.settings?.instancePaths?.[this.id] ?? null
+    const started = this.startedAt
+    const enabled = routes
+      .filter((route) => route.enabled === true)
+      .map((route) => ({ ...route, origin: routeOrigin(route, dnsName) }))
+      .filter((route) => route.origin)
+    const primaryId = config?.settings?.primaryRouteId ?? null
+    const primary = enabled.find((route) => route.id === primaryId) ?? enabled[0] ?? null
+    const instanceRoutes = {}
     let accessUrl = null
     let accessError = null
     try {
-      if (host && httpsPort) {
-        const authenticated = this.ctx.connection.authenticatedUrl(`http://127.0.0.1:${this.ctx.webServer.port}/`)
-        accessUrl = buildTokenUrl(authenticated, httpsOrigin(host, httpsPort))
-      } else if (manual.enabled) {
-        accessError = 'manual-config-incomplete'
+      const authenticated = this.ctx.connection.authenticatedUrl(`http://127.0.0.1:${this.ctx.webServer.port}/`)
+      for (const route of enabled) {
+        const origin = instanceOrigin(route.origin, instancePath)
+        if (!origin) continue
+        instanceRoutes[route.id] = {
+          origin: route.origin,
+          accessUrl: buildTokenUrl(authenticated, route.origin, instancePath),
+          permanentUrl: permanentUrl(helperBase(route.origin), config.secret, this.id),
+          error: null,
+        }
+      }
+      if (primary && instancePath) {
+        accessUrl = buildTokenUrl(authenticated, primary.origin, instancePath)
+      } else {
+        accessError = 'route-origin-missing'
       }
     } catch (error) {
       accessError = String(error?.message ?? error)
@@ -88,17 +103,21 @@ export class InstanceReporter {
       profile: this.profile,
       cwd: this.cwd,
       pid: process.pid,
-      startedAt: this.startedAt,
+      startedAt: started,
       updatedAt: nowIso(),
       state: this.running ? 'running' : 'stopped',
       dshPort: this.ctx.webServer.port,
-      httpsPort,
+      path: instancePath,
+      httpsPort: null,
       accessUrl,
       accessError,
+      routes: instanceRoutes,
+      primaryRouteId: primary?.id ?? null,
+      helperBase: primary ? helperBase(primary.origin) : null,
       advertisedUrl: webApp?.getAdvertisedUrl?.() ?? null,
       trustedHosts: startup?.trustedHosts ?? [],
       publicUrl: startup?.publicUrl ?? null,
-      tailnetHost: host ?? null,
+      tailnetHost: primary?.origin ? new URL(primary.origin).hostname : null,
       sessions: this.metrics(),
     }
   }

@@ -1,0 +1,405 @@
+/**
+ * 文件作用：内置网关 + Tailscale 网关规则的对账逻辑。
+ *
+ * 网关进程由 GatewaySupervisor 管理，按 /dsh/vN 路径转发并执行 Basic Auth。
+ * 本模块负责：
+ * - 分配实例路径；
+ * - 写 gateway.json（认证、helper 端口、各实例端口）；
+ * - 启动/复用网关进程并探测认证是否生效；
+ * - 把 Tailscale Serve/Funnel 规则指向网关；
+ * - 产出可被 API/实例记录消费的接入计划。
+ */
+import { join } from 'node:path'
+import { createPasswordRecord, normalizePasswordRecord } from './password.js'
+import {
+  assignInstancePaths,
+  helperBase,
+  instanceOrigin,
+  normalizeGateway,
+  normalizePublicOrigin,
+  routeOrigin,
+} from './routes.js'
+import { nowIso, writeJsonAtomic } from './util.js'
+
+export class GatewayManager {
+  constructor(options) {
+    this.state = options.state
+    this.env = options.env
+    this.supervisor = options.supervisor
+    this.logger = options.logger ?? console
+    this.fetch = options.fetch ?? globalThis.fetch
+    this.last = null
+  }
+
+  get configPath() {
+    return join(this.state.dir, 'gateway.json')
+  }
+
+  /** 写网关进程读取的配置；密码记录里没有明文。 */
+  async writeGatewayConfig(gateway, targets) {
+    const normalized = normalizeGateway(gateway)
+    await writeJsonAtomic(this.configPath, {
+      v: 1,
+      listen: normalized.listen,
+      enabled: normalized.enabled,
+      helperBasePath: this.state.config?.settings?.helperBasePath ?? '/dsh/v1/p',
+      auth: normalized.auth,
+      targets,
+      updatedAt: nowIso(),
+    })
+    return this.configPath
+  }
+
+  /** 探测网关：只认 healthz 的 401，200 视为认证漏配。 */
+  async probe(gateway = normalizeGateway(this.state.config?.settings?.gateway)) {
+    const result = {
+      enabled: gateway.enabled === true,
+      authConfigured: Boolean(gateway.auth.hash && gateway.auth.salt),
+      user: gateway.auth.user,
+      listen: gateway.listen,
+      running: false,
+      authEnforced: false,
+      ok: false,
+      errorKind: null,
+      error: null,
+    }
+    if (!result.enabled) {
+      result.errorKind = 'gateway-disabled'
+      return result
+    }
+    if (!result.authConfigured) {
+      result.errorKind = 'gateway-auth-missing'
+      result.error = '网关尚未设置访问密码'
+      return result
+    }
+    try {
+      const response = await this.fetch(`http://${gateway.listen}/__dsh_gateway/healthz`, {
+        method: 'GET',
+        redirect: 'manual',
+        signal: AbortSignal.timeout(2000),
+      })
+      result.running = true
+      if (response.status === 401) {
+        result.authEnforced = true
+        result.ok = true
+      } else if (response.status === 200) {
+        result.errorKind = 'gateway-auth-bypass'
+        result.error = '网关未执行 Basic Auth：无凭据请求返回了 200'
+      } else if (response.status === 503) {
+        result.errorKind = 'gateway-auth-missing'
+        result.error = '网关返回 503：认证配置不完整'
+      } else if (response.status === 502 || response.status === 504) {
+        result.errorKind = 'gateway-upstream-error'
+        result.error = `网关返回 ${response.status}`
+      } else {
+        result.errorKind = 'gateway-unexpected-status'
+        result.error = `网关返回 HTTP ${response.status}`
+      }
+    } catch (error) {
+      result.errorKind = 'gateway-not-running'
+      result.error = String(error?.message ?? error)
+    }
+    return result
+  }
+
+  /** 对账所有接入方式；返回计划，不直接写实例记录。 */
+  async reconcile({ helperPort, instances }) {
+    return this.state.withServeLock(async () => {
+      await this.state.reloadConfig()
+      const config = this.state.config
+      const gateway = normalizeGateway(config?.settings?.gateway)
+      const routes = Array.isArray(config?.settings?.routes) ? config.settings.routes : []
+      const pathResult = assignInstancePaths(instances, config?.settings?.instancePaths)
+      if (pathResult.changed) {
+        config.settings.instancePaths = pathResult.paths
+        await this.state.saveConfig()
+      }
+      const environment = await this.env.refresh()
+      const dnsName = environment?.tailscale?.dnsName ?? null
+      const errors = []
+      const warnings = []
+      const helper = Number.isInteger(helperPort) && helperPort > 0 ? helperPort : null
+      if (!helper) warnings.push('helper is not running; gateway helper route is pending')
+      const instancePorts = {}
+      for (const instance of instances) {
+        if (Number.isInteger(instance.dshPort) && instance.dshPort > 0) instancePorts[instance.id] = instance.dshPort
+      }
+      const pathPorts = {}
+      for (const [id, path] of Object.entries(pathResult.paths)) {
+        if (instancePorts[id]) pathPorts[path] = instancePorts[id]
+      }
+
+      let probe
+      if (gateway.enabled) {
+        await this.writeGatewayConfig(gateway, {
+          helper,
+          instances: pathPorts,
+        })
+        try {
+          await this.supervisor.ensure()
+        } catch (error) {
+          errors.push({ kind: 'gateway-spawn-failed', message: String(error?.message ?? error) })
+        }
+        probe = await this.probe(gateway)
+      } else {
+        await this.supervisor.stop().catch(() => {})
+        probe = await this.probe(gateway)
+      }
+      if (!probe.ok && probe.errorKind) {
+        errors.push({ kind: probe.errorKind, message: probe.error })
+      }
+
+      const serveState = await this.state.loadServe()
+      const owned = Array.isArray(serveState.owned) ? [...serveState.owned] : []
+      const status = await this.env.serveStatus()
+      const mappings = status.mappings ?? []
+      if (!status.ok) warnings.push(`tailscale status unavailable: ${status.errorKind ?? 'unknown'}`)
+
+      // 迁移旧版：旧记录是 helper/instance 的根路径规则，先安全删除。
+      for (let index = owned.length - 1; index >= 0; index -= 1) {
+        const entry = owned[index]
+        if (entry.kind === 'gateway') continue
+        const current = mappings.find((mapping) => mapping.port === entry.httpsPort && mapping.mount === '/')
+        if (current && current.targetPort === entry.targetPort) {
+          await this.env.removeServe(entry.httpsPort)
+        }
+        owned.splice(index, 1)
+      }
+
+      const gatewayPort = Number(gateway.listen.split(':').pop())
+      const routePlans = []
+      const usedPorts = new Map()
+      for (const route of routes) {
+        if (route.kind !== 'tailscale') continue
+        if (route.enabled !== true) {
+          await this.removeRouteRule(route, owned, mappings)
+          routePlans.push({ ...route, origin: null, error: null })
+          continue
+        }
+        if (!probe.ok || !gatewayPort) {
+          await this.removeRouteRule(route, owned, mappings)
+          routePlans.push({ ...route, origin: null, error: probe.errorKind ?? 'gateway-not-ready' })
+          continue
+        }
+        if (usedPorts.has(route.httpsPort)) {
+          errors.push({
+            kind: 'serve-port-in-use',
+            message: `Tailscale 端口 ${route.httpsPort} 被多个接入方式占用`,
+          })
+          routePlans.push({ ...route, origin: null, error: 'serve-port-in-use' })
+          continue
+        }
+        usedPorts.set(route.httpsPort, route.id)
+        const rule = await this.ensureRouteRule({ route, gatewayPort, owned, mappings, status })
+        if (rule.errorKind) errors.push({ kind: rule.errorKind, message: rule.error })
+        const origin = rule.errorKind ? null : routeOrigin(route, dnsName)
+        routePlans.push({ ...route, origin, error: rule.errorKind ?? null })
+      }
+
+      for (const route of routes) {
+        if (route.kind === 'tailscale') continue
+        const origin = route.enabled === true ? routeOrigin(route, dnsName) : null
+        if (route.enabled === true && !origin) {
+          errors.push({ kind: 'route-origin-invalid', message: `接入方式 ${route.id} 的公网地址无效` })
+        }
+        routePlans.push({ ...route, origin, error: route.enabled === true && !origin ? 'route-origin-invalid' : null })
+      }
+
+      if (status.ok) await this.state.saveServe({ v: 3, owned, gateway: probe, updatedAt: nowIso() })
+
+      const primaryId = this.pickPrimary(config?.settings?.primaryRouteId, routePlans)
+      if (primaryId && primaryId !== config.settings.primaryRouteId) {
+        config.settings.primaryRouteId = primaryId
+        await this.state.saveConfig()
+      }
+      const primary = routePlans.find((route) => route.id === primaryId && route.enabled && route.origin) ?? null
+      const instanceOrigins = {}
+      for (const instance of instances) {
+        const path = pathResult.paths[instance.id]
+        if (primary?.origin) instanceOrigins[instance.id] = instanceOrigin(primary.origin, path)
+      }
+
+      const plan = {
+        available: probe.ok,
+        gateway: { ...probe, configPath: this.configPath },
+        paths: pathResult.paths,
+        routes: routePlans,
+        primaryRouteId: primary?.id ?? null,
+        primaryOrigin: primary?.origin ?? null,
+        helperBase: primary?.origin ? helperBase(primary.origin) : null,
+        instanceOrigins: Object.fromEntries(Object.entries(instanceOrigins).filter(([, value]) => value)),
+        warnings,
+        errors,
+      }
+      this.last = plan
+      return plan
+    })
+  }
+
+  pickPrimary(saved, routes) {
+    const usable = routes.filter((route) => route.enabled === true && route.origin)
+    if (saved && usable.some((route) => route.id === saved)) return saved
+    return usable[0]?.id ?? null
+  }
+
+  async ensureRouteRule({ route, gatewayPort, owned, mappings, status }) {
+    const mode = route.provider === 'tailscale-funnel' ? 'funnel' : 'serve'
+    const port = route.httpsPort
+    const existing = mappings.find((mapping) => mapping.port === port && mapping.mount === '/')
+    const owner = owned.find((entry) => entry.kind === 'gateway' && entry.key === route.id)
+    const targetMatches = existing && existing.targetPort === gatewayPort
+    const modeMatches = existing && existing.funnel === (mode === 'funnel')
+
+    if (targetMatches && modeMatches) {
+      this.rememberOwned(owned, { kind: 'gateway', key: route.id, httpsPort: port, targetPort: gatewayPort, mode })
+      return { ok: true }
+    }
+    if (existing && !targetMatches) {
+      return {
+        ok: false,
+        errorKind: 'serve-port-in-use',
+        error: `Tailscale 端口 ${port} 已被其他规则占用`,
+      }
+    }
+    if (!status.ok) {
+      return { ok: false, errorKind: status.errorKind ?? 'serve-unavailable', error: status.error }
+    }
+    const result = mode === 'funnel'
+      ? await this.env.addFunnel(port, gatewayPort)
+      : await this.env.addServe(port, gatewayPort)
+    if (!result.ok) {
+      return { ok: false, errorKind: result.errorKind ?? 'tailscale-command-failed', error: result.error }
+    }
+    this.rememberOwned(owned, { kind: 'gateway', key: route.id, httpsPort: port, targetPort: gatewayPort, mode })
+    return { ok: true }
+  }
+
+  async removeRouteRule(route, owned, mappings) {
+    const index = owned.findIndex((entry) => entry.kind === 'gateway' && entry.key === route.id)
+    if (index < 0) return { ok: true, skipped: true }
+    const entry = owned[index]
+    const current = mappings.find((mapping) => mapping.port === entry.httpsPort && mapping.mount === '/')
+    if (!current || current.targetPort !== entry.targetPort) {
+      owned.splice(index, 1)
+      return { ok: true, skipped: true }
+    }
+    const result = entry.mode === 'funnel'
+      ? await this.env.removeFunnel(entry.httpsPort)
+      : await this.env.removeServe(entry.httpsPort)
+    if (result.ok) owned.splice(index, 1)
+    return result
+  }
+
+  rememberOwned(owned, entry) {
+    const index = owned.findIndex((item) => item.kind === entry.kind && item.key === entry.key)
+    const next = { ...entry, updatedAt: nowIso() }
+    if (index >= 0) owned[index] = next
+    else owned.push(next)
+  }
+
+  /** 保存网关设置；密码只生成 scrypt 记录，不保存明文。 */
+  async setGateway({ listen, user, password }) {
+    const current = normalizeGateway(this.state.config?.settings?.gateway)
+    const nextAuth = password
+      ? { ...current.auth, ...createPasswordRecord(password) }
+      : current.auth
+    const nextGateway = normalizeGateway({
+      ...current,
+      ...(listen !== undefined ? { listen } : {}),
+      auth: {
+        ...nextAuth,
+        user: user ? String(user).trim() : current.auth.user,
+      },
+    })
+    const listenChanged = nextGateway.listen !== current.listen
+    await this.state.updateConfig((config) => ({
+      ...config,
+      settings: { ...config.settings, gateway: nextGateway },
+    }))
+    await this.reconcileForTargets()
+    if (listenChanged) await this.supervisor.restart()
+    return {
+      ok: true,
+      configuredAt: nextGateway.auth.configuredAt,
+      listen: nextGateway.listen,
+      restarted: listenChanged,
+    }
+  }
+
+  /** 只更新 gateway.json 的 targets，不重新分配路径。 */
+  async reconcileForTargets() {
+    const config = this.state.config
+    const gateway = normalizeGateway(config?.settings?.gateway)
+    const records = await this.state.listInstances()
+    const paths = config?.settings?.instancePaths ?? {}
+    const instances = {}
+    for (const record of records) {
+      const path = paths[record.id]
+      if (path && Number.isInteger(record.dshPort)) instances[path] = record.dshPort
+    }
+    const helperState = await this.state.loadHelperState().catch(() => null)
+    const helper = Number.isInteger(helperState?.port) ? helperState.port : null
+    await this.writeGatewayConfig(gateway, { helper, instances })
+  }
+
+  /** 删除所有由本插件写入的 Tailscale 网关规则。 */
+  async removeOwned() {
+    return this.state.withServeLock(async () => {
+      const serveState = await this.state.loadServe()
+      const status = await this.env.serveStatus()
+      if (!status.ok) {
+        return { ok: false, error: status.error, errorKind: status.errorKind, removed: [], skipped: [] }
+      }
+      const mappings = status.mappings ?? []
+      const removed = []
+      const skipped = []
+      for (const entry of serveState.owned ?? []) {
+        if (entry.kind !== 'gateway') {
+          skipped.push({ ...entry, reason: 'not-gateway' })
+          continue
+        }
+        const current = mappings.find((mapping) => mapping.port === entry.httpsPort && mapping.mount === '/')
+        if (!current) {
+          skipped.push({ ...entry, reason: 'not-present' })
+          continue
+        }
+        if (current.targetPort !== entry.targetPort) {
+          skipped.push({ ...entry, reason: 'target-changed' })
+          continue
+        }
+        const result = entry.mode === 'funnel'
+          ? await this.env.removeFunnel(entry.httpsPort)
+          : await this.env.removeServe(entry.httpsPort)
+        if (result.ok) removed.push(entry)
+        else skipped.push({ ...entry, reason: result.errorKind ?? 'remove-failed' })
+      }
+      await this.state.saveServe({ v: 3, owned: [], updatedAt: nowIso() })
+      return { ok: true, removed, skipped }
+    })
+  }
+
+  /** 只读快照，供设置页展示。 */
+  async snapshot() {
+    await this.state.reloadConfig()
+    const gateway = normalizeGateway(this.state.config?.settings?.gateway)
+    const probe = await this.probe(gateway)
+    const supervisor = await this.supervisor.status().catch(() => null)
+    return {
+      gateway: { ...probe, configPath: this.configPath, supervisor },
+      routes: this.state.config?.settings?.routes ?? [],
+      instancePaths: this.state.config?.settings?.instancePaths ?? {},
+      primaryRouteId: this.state.config?.settings?.primaryRouteId ?? null,
+      helperBasePath: this.state.config?.settings?.helperBasePath ?? '/dsh/v1/p',
+    }
+  }
+}
+
+export function safePublicOrigin(value) {
+  try {
+    return normalizePublicOrigin(value)
+  } catch {
+    return null
+  }
+}
+
+export { normalizePasswordRecord }

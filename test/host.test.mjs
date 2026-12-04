@@ -72,7 +72,7 @@ test('host plugin boots, registers routes, and reports degraded state', async ()
     await store.init()
     await store.updateConfig((config) => ({
       ...config,
-      settings: { ...config.settings, autoStartHelper: false },
+      settings: { ...config.settings, autoStartHelper: false, gateway: { ...config.settings.gateway, enabled: false } },
     }))
     const { ctx, routes, cleanups } = fakeContext()
     const previous = process.env.DSH_MOBILE_STATE_DIR

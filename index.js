@@ -11,10 +11,10 @@ import { AutostartManager } from './src/autostart.js'
 import { discoverOtherInstances } from './src/discovery.js'
 import { EnvironmentService } from './src/env.js'
 import { SessionTracker } from './src/events.js'
+import { GatewayManager } from './src/gateway.js'
+import { GatewaySupervisor } from './src/gateway-supervisor.js'
 import { HelperSupervisor } from './src/helper-supervisor.js'
 import { InstanceReporter } from './src/instances.js'
-import { manualForInstance, normalizeManual } from './src/manual.js'
-import { ServeManager } from './src/serve.js'
 import { StateStore } from './src/state.js'
 import { addTrustedHost, liveTrustStatus } from './src/trust.js'
 import { redactSecrets, resolveStateDir } from './src/util.js'
@@ -44,7 +44,8 @@ export async function apply(ctx, config = {}) {
     fallbackBin: config.tailscaleBin,
   })
   const helper = new HelperSupervisor({ state, env: environment, logger })
-  const serve = new ServeManager({ state, env: environment, logger })
+  const gatewaySupervisor = new GatewaySupervisor({ state, logger })
+  const serve = new GatewayManager({ state, env: environment, supervisor: gatewaySupervisor, logger })
   const tracker = new SessionTracker({ ctx, state, logger })
   const instance = new InstanceReporter({
     ctx,
@@ -116,13 +117,17 @@ export async function apply(ctx, config = {}) {
     // through DSH's supported ConfigEditor and restarts only the Connection row.
     if (config.autoTrustHost !== false) {
       void (async () => {
-        const manual = normalizeManual(state.config?.settings?.manual)
-        const environmentState = manual.enabled ? null : await environment.refresh({ force: true })
-        const host = manual.enabled ? manualForInstance(manual, instance.id).host : environmentState.tailscale?.dnsName
+        const origin = serve.last?.primaryOrigin
+        if (!origin) return
+        let parsed
+        try {
+          parsed = new URL(origin)
+        } catch {
+          return
+        }
+        const host = parsed.hostname
+        const trustPort = Number(parsed.port || 443)
         if (!host || autoTrustAttempted.has(host)) return
-        const trustPort = manual.enabled
-          ? manual.instanceHttpsPorts[instance.id] ?? ctx.webServer.port
-          : ctx.webServer.port
         if (liveTrustStatus(ctx, host, trustPort) !== false) return
         autoTrustAttempted.add(host)
         try {

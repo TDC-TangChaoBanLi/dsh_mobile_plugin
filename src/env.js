@@ -137,6 +137,9 @@ export function parseServeStatus(raw) {
   }
   const web = parsed && typeof parsed === 'object' ? parsed.Web : undefined
   if (!web || typeof web !== 'object') return []
+  const allowFunnel = parsed && typeof parsed === 'object' && parsed.AllowFunnel && typeof parsed.AllowFunnel === 'object'
+    ? parsed.AllowFunnel
+    : {}
   const mappings = []
   for (const [hostPort, server] of Object.entries(web)) {
     const at = hostPort.lastIndexOf(':')
@@ -156,6 +159,7 @@ export function parseServeStatus(raw) {
         mount,
         proxy,
         targetPort: match ? Number(match[1]) : null,
+        funnel: allowFunnel[hostPort] === true,
       })
     }
   }
@@ -166,6 +170,9 @@ export function classifyTailscaleError(text) {
   const lower = String(text ?? '').toLowerCase()
   if (/not logged in|needslogin|login required|logged out/.test(lower)) return 'tailscale-login-required'
   if (/permission denied|access denied|operation not permitted|must be root|operator/.test(lower)) return 'tailscale-permission'
+  if (/funnel.*(not enabled|disabled|node attribute|not allowed)|node attribute.*funnel/.test(lower)) return 'funnel-not-enabled'
+  if (/funnel.*(443|8443|10000)|port.*not allowed.*funnel/.test(lower)) return 'funnel-port-not-allowed'
+  if (/funnel.*(approval|confirm|visit|open.*url|login server)/.test(lower)) return 'funnel-approval-required'
   if (/https.*not enabled|serve.*not enabled|not enabled on your tailnet|enable https|https cert|tls cert|magicdns/.test(lower)) return 'tailscale-https-disabled'
   if (/address already in use|port.*in use|already serving|listener.*exists/.test(lower)) return 'serve-port-in-use'
   if (/tailscale is stopped|not running|backend.*stopped/.test(lower)) return 'tailscale-not-running'
@@ -288,6 +295,34 @@ export class EnvironmentService {
   async removeServe(httpsPort) {
     if (!this.bin) return { ok: false, error: 'tailscale-missing', errorKind: 'tailscale-missing' }
     const result = await this.run(this.bin, ['serve', `--https=${httpsPort}`, 'off'], { timeout: 15000 })
+    const output = `${result.stdout}\n${result.stderr}`.trim()
+    return result.ok
+      ? { ok: true, error: null, errorKind: null, output }
+      : { ok: false, error: output, errorKind: classifyTailscaleError(output), output }
+  }
+
+  /** 写入一条 Funnel 规则；目标固定为本机网关。 */
+  async addFunnel(httpsPort, targetPort) {
+    if (!this.bin) return { ok: false, error: 'tailscale-missing', errorKind: 'tailscale-missing' }
+    const result = await this.run(
+      this.bin,
+      ['funnel', '--bg', '--yes', `--https=${httpsPort}`, `http://127.0.0.1:${targetPort}`],
+      { timeout: 30000 },
+    )
+    const output = `${result.stdout}\n${result.stderr}`.trim()
+    return result.ok
+      ? { ok: true, error: null, errorKind: null, output }
+      : { ok: false, error: output, errorKind: classifyTailscaleError(output), output }
+  }
+
+  /** 删除一条 Funnel 规则。 */
+  async removeFunnel(httpsPort) {
+    if (!this.bin) return { ok: false, error: 'tailscale-missing', errorKind: 'tailscale-missing' }
+    const result = await this.run(
+      this.bin,
+      ['funnel', `--https=${httpsPort}`, 'off', '--yes'],
+      { timeout: 15000 },
+    )
     const output = `${result.stdout}\n${result.stderr}`.trim()
     return result.ok
       ? { ok: true, error: null, errorKind: null, output }

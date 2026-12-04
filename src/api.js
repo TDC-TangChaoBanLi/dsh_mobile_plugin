@@ -3,9 +3,10 @@
  * the DSH origin. Every request passes DSH's Host/Origin and browser-cookie
  * admission first; the helper and Tailscale are the only external systems.
  */
-import { buildLaunchCommand, httpsOrigin, isTrustConfigured, permanentUrl } from './links.js'
-import { manualCommands, manualForInstance, normalizeManual, normalizeManualHost, normalizeManualPort } from './manual.js'
+import { buildLaunchCommand, isTrustConfigured, permanentUrl } from './links.js'
+import { normalizeManual, normalizeManualHost, normalizeManualPort } from './manual.js'
 import { makeQr } from './qr.js'
+import { normalizeRoute } from './routes.js'
 import { addTrustedHost, liveTrustStatus, trustPatchSnippet } from './trust.js'
 import { redactSecrets, truncate } from './util.js'
 
@@ -108,10 +109,8 @@ export class PluginApi {
         return { refreshed: true }
       }
       case 'trust-host': {
-        const manual = normalizeManual(this.state.config?.settings?.manual)
-        const environment = manual.enabled ? null : await this.env.refresh({ force: true })
-        const host = manual.enabled ? manual.host : environment.tailscale?.dnsName
-        if (!host) throw new Error(manual.enabled ? '手动模式尚未填写公网主机名' : '未检测到 Tailscale 域名，无法写入 trusted-host')
+        const host = this.primaryHost()
+        if (!host) throw new Error('当前没有可用的公网入口，无法写入 trusted-host')
         return await addTrustedHost(this.ctx, host)
       }
       case 'set-tailscale-bin': {
@@ -168,6 +167,85 @@ export class PluginApi {
         await this.state.updateConfig((config) => ({ ...config, defaultInstanceId: id }))
         return { defaultInstanceId: id }
       }
+      case 'save-gateway': {
+        const result = await this.serve.setGateway({
+          listen: body.listen,
+          user: body.user,
+          password: body.password,
+        })
+        if (!result.ok) throw new Error(result.error)
+        await this.reconcile()
+        return result
+      }
+      case 'probe-gateway': {
+        return await this.serve.snapshot()
+      }
+      case 'reload-gateway': {
+        return { gateway: await this.reconcile() }
+      }
+      case 'save-route': {
+        const route = normalizeRoute(body.route ?? body)
+        if (!route) throw new Error('接入方式配置无效')
+        if (route.kind === 'external' && !route.publicOrigin) {
+          throw new Error('公网地址必须是 https://主机名[:端口]，不能带路径或查询参数')
+        }
+        const duplicate = (this.state.config?.settings?.routes ?? []).find((item) => (
+          item.id !== route.id && item.enabled === true && item.kind === 'external'
+          && item.publicOrigin === route.publicOrigin && route.kind === 'external'
+        ))
+        if (duplicate) throw new Error('这个公网地址已经被另一个入口使用')
+        await this.state.updateConfig((config) => {
+          const routes = Array.isArray(config.settings?.routes) ? [...config.settings.routes] : []
+          const index = routes.findIndex((item) => item.id === route.id)
+          if (index >= 0) routes[index] = route
+          else routes.push(route)
+          return { ...config, settings: { ...config.settings, routes } }
+        })
+        await this.reconcile()
+        await this.instance.write()
+        return { route }
+      }
+      case 'delete-route': {
+        const id = String(body.id ?? '')
+        if (id === 'tailscale-serve' || id === 'tailscale-funnel') throw new Error('内置 Tailscale 方式不能删除，只能禁用')
+        await this.state.updateConfig((config) => ({
+          ...config,
+          settings: {
+            ...config.settings,
+            routes: (config.settings?.routes ?? []).filter((route) => route.id !== id),
+          },
+        }))
+        await this.reconcile()
+        return { id }
+      }
+      case 'set-route-enabled': {
+        const id = String(body.id ?? '')
+        const enabled = body.enabled === true
+        await this.state.updateConfig((config) => ({
+          ...config,
+          settings: {
+            ...config.settings,
+            routes: (config.settings?.routes ?? []).map((route) => (
+              route.id === id ? { ...route, enabled } : route
+            )),
+          },
+        }))
+        await this.reconcile()
+        return { id, enabled }
+      }
+      case 'set-primary-route': {
+        const id = String(body.id ?? '')
+        const route = (this.state.config?.settings?.routes ?? []).find((item) => item.id === id)
+        if (!route) throw new Error('未知接入方式')
+        if (route.enabled !== true) throw new Error('请先启用该接入方式')
+        await this.state.updateConfig((config) => ({
+          ...config,
+          settings: { ...config.settings, primaryRouteId: id },
+        }))
+        await this.reconcile()
+        await this.instance.write()
+        return { id }
+      }
       case 'save-manual': {
         const enabled = body.enabled === true
         const host = normalizeManualHost(body.host)
@@ -204,10 +282,8 @@ export class PluginApi {
       }
       case 'enable-autostart': {
         const target = String(body.target ?? '')
-        const manual = normalizeManual(this.state.config?.settings?.manual)
-        const environment = manual.enabled ? null : await this.env.refresh()
-        const host = manual.enabled ? manual.host : environment.tailscale?.dnsName
-        if (!host) throw new Error(manual.enabled ? '手动模式尚未填写公网主机名' : '未检测到 Tailscale 域名，无法生成可信启动命令')
+        const host = this.primaryHost()
+        if (!host) throw new Error('当前没有可用的公网入口，无法生成可信启动命令')
         if (target === 'helper') {
           return await this.autostart.enableHelper({
             helperPath: this.helper.helperPath,
@@ -232,6 +308,7 @@ export class PluginApi {
       }
       case 'cleanup': {
         if (body.confirm !== true) throw new Error('cleanup requires confirm=true')
+        await this.serve.supervisor?.stop().catch(() => {})
         await this.helper.stop()
         await this.autostart.cleanup()
         await this.serve.removeOwned().catch(() => {})
@@ -244,6 +321,17 @@ export class PluginApi {
     }
   }
 
+  /** 当前主入口的 Host；用于 trusted-host 和自启命令。 */
+  primaryHost() {
+    const origin = this.serve.last?.primaryOrigin
+    if (!origin) return null
+    try {
+      return new URL(origin).hostname
+    } catch {
+      return null
+    }
+  }
+
   async buildState() {
     const environment = await this.env.refresh()
     const config = this.state.config
@@ -252,53 +340,87 @@ export class PluginApi {
     const helperHealthy = helperStatus.running ? await this.helper.healthy() : false
     const helperLive = helperHealthy ? await this.fetchHelperStatus(config) : null
     const manual = normalizeManual(config?.settings?.manual)
-    const currentManual = manualForInstance(manual, this.instance.id)
-    const serveSnapshot = await this.serve.snapshot({
-      helperPort: helperStatus.port,
-      instances: records.map((record) => ({ id: record.id, dshPort: record.dshPort })),
-    }).catch((error) => ({
-      available: false,
-      error: String(error?.message ?? error),
-      errorKind: 'snapshot-failed',
-      helper: null,
-      instances: {},
+    const gatewaySnapshot = await this.serve.snapshot().catch((error) => ({
+      gateway: {
+        enabled: false,
+        authConfigured: false,
+        listen: null,
+        running: false,
+        authEnforced: false,
+        ok: false,
+        errorKind: 'snapshot-failed',
+        error: String(error?.message ?? error),
+      },
+      routes: [],
+      instancePaths: {},
+      primaryRouteId: null,
+      helperBasePath: '/dsh/v1/p',
     }))
-    const host = manual.enabled ? currentManual.host : environment.tailscale?.dnsName ?? null
-    const helperHttpsPort = manual.enabled
-      ? currentManual.helperHttpsPort
-      : config?.ports?.helperHttps ?? null
-    const adminOrigin = host && helperHttpsPort ? httpsOrigin(host, helperHttpsPort) : null
-    const helperPublic = adminOrigin
-      ? { url: adminOrigin, permanentUrl: permanentUrl(adminOrigin, config.secret) }
-      : null
+    const plan = this.serve.last
+    const pathMap = { ...(config?.settings?.instancePaths ?? {}), ...(plan?.paths ?? {}), ...(gatewaySnapshot.instancePaths ?? {}) }
+    const secret = config?.secret ?? ''
+    const rawRoutes = Array.isArray(plan?.routes) && plan.routes.length
+      ? plan.routes
+      : (Array.isArray(gatewaySnapshot.routes) ? gatewaySnapshot.routes : [])
+    const primaryId = plan?.primaryRouteId ?? gatewaySnapshot.primaryRouteId ?? config?.settings?.primaryRouteId ?? null
+    const primaryRoute = rawRoutes.find((route) => route.id === primaryId && route.enabled && route.origin)
+      ?? rawRoutes.find((route) => route.enabled && route.origin)
+      ?? null
+    const primaryOrigin = primaryRoute?.origin ?? plan?.primaryOrigin ?? null
+    const helperBase = primaryOrigin ? `${primaryOrigin}/dsh/v1/p` : (plan?.helperBase ?? null)
+    const host = primaryOrigin ? new URL(primaryOrigin).hostname : null
+    const trustPort = primaryOrigin ? Number(new URL(primaryOrigin).port || 443) : 443
     const startup = this.ctx.get?.('webStartup')
-    const currentRecord = records.find((record) => record.id === this.instance.id) ?? null
-    const currentPort = manual.enabled
-      ? currentManual.instanceHttpsPort
-      : currentRecord?.httpsPort ?? config?.ports?.instances?.[this.instance.id] ?? null
-    const liveTrust = host && currentPort ? liveTrustStatus(this.ctx, host, currentPort) : null
-    const declaredTrust = host && currentPort ? isTrustConfigured(startup, host, currentPort) : null
+    const liveTrust = host ? liveTrustStatus(this.ctx, host, trustPort) : null
+    const declaredTrust = host ? isTrustConfigured(startup, host, trustPort) : null
     const trust = liveTrust ?? declaredTrust
+    const safePermanent = (base, instanceId = null) => {
+      try {
+        return base && secret ? permanentUrl(base, secret, instanceId) : null
+      } catch {
+        return null
+      }
+    }
+
+    const routes = rawRoutes.map((route) => {
+      const base = route.origin ? `${route.origin}/dsh/v1/p` : null
+      const instanceLinks = Object.fromEntries(records.map((record) => {
+        const value = record.routes?.[route.id] ?? null
+        return [record.id, {
+          path: pathMap[record.id] ?? record.path ?? null,
+          accessUrl: value?.accessUrl ?? null,
+          permanentUrl: safePermanent(base, record.id),
+          qr: value?.accessUrl ? safeQr(value.accessUrl) : null,
+        }]
+      }))
+      const permanent = safePermanent(base)
+      return {
+        id: route.id,
+        provider: route.provider,
+        kind: route.kind,
+        label: route.label ?? route.id,
+        enabled: route.enabled === true,
+        primary: route.id === primaryId,
+        public: route.kind !== 'tailscale' || route.provider === 'tailscale-funnel',
+        origin: route.origin ?? null,
+        helperBase: base,
+        permanentUrl: permanent,
+        qr: permanent ? safeQr(permanent) : null,
+        error: route.error ?? null,
+        snippet: routeSnippet(route, gatewaySnapshot.gateway?.listen),
+        instances: instanceLinks,
+      }
+    })
+
     const setupReasons = []
-    // helper 是访问链路的一部分：它未运行或不可达时，永久入口和 App 配对
-    // 都会失败，因此必须反映到顶部接入状态。
     if (!helperStatus.running) setupReasons.push('helper-not-running')
     else if (!helperHealthy) setupReasons.push('helper-unreachable')
-    if (manual.enabled) {
-      if (!currentManual.host) setupReasons.push('manual-host-missing')
-      if (currentManual.helperHttpsPort === null) setupReasons.push('manual-helper-port-missing')
-      if (currentManual.instanceHttpsPort === null) setupReasons.push('manual-instance-port-missing')
-      if (currentManual.helperHttpsPort !== null && currentManual.helperHttpsPort === currentManual.instanceHttpsPort) {
-        setupReasons.push('manual-port-conflict')
-      }
-    } else {
-      if (!environment.tailscale?.installed) setupReasons.push('tailscale-missing')
-      else if (!environment.tailscale?.running) setupReasons.push('tailscale-not-running')
-      else if (!host) setupReasons.push('tailnet-dns-missing')
-      if (serveSnapshot.available === false) setupReasons.push(serveSnapshot.errorKind ?? 'serve-unavailable')
-      for (const error of this.serve.last?.errors ?? []) {
-        if (error?.kind) setupReasons.push(error.kind)
-      }
+    if (!gatewaySnapshot.gateway?.authConfigured) setupReasons.push('gateway-auth-missing')
+    else if (!gatewaySnapshot.gateway?.running) setupReasons.push('gateway-not-running')
+    else if (gatewaySnapshot.gateway?.errorKind === 'gateway-auth-bypass') setupReasons.push('gateway-auth-bypass')
+    if (plan?.available === false && gatewaySnapshot.gateway?.errorKind) setupReasons.push(gatewaySnapshot.gateway.errorKind)
+    for (const error of plan?.errors ?? []) {
+      if (error?.kind) setupReasons.push(error.kind)
     }
     if (host && trust === false) setupReasons.push('trusted-host-missing')
     if (host && trust === null) setupReasons.push('trust-unknown')
@@ -309,14 +431,16 @@ export class PluginApi {
     const helperInstanceById = new Map((helperLive?.instances ?? []).map((item) => [item.id, item]))
     const instances = records.map((record) => {
       const live = helperInstanceById.get(record.id)
-      const httpsPort = manual.enabled
-        ? manual.instanceHttpsPorts[record.id] ?? null
-        : config?.ports?.instances?.[record.id] ?? record.httpsPort ?? null
-      const instanceOrigin = host && httpsPort ? httpsOrigin(host, httpsPort) : null
-      const instancePermanent = adminOrigin && config?.secret
-        ? permanentUrl(adminOrigin, config.secret, record.id)
-        : null
-      const directUrl = record.accessUrl ?? null
+      const path = pathMap[record.id] ?? record.path ?? null
+      const permanent = safePermanent(helperBase, record.id)
+      const instanceRoutes = routes.map((route) => ({
+        routeId: route.id,
+        provider: route.provider,
+        label: route.label,
+        origin: route.origin,
+        accessUrl: record.routes?.[route.id]?.accessUrl ?? null,
+        permanentUrl: route.helperBase ? safePermanent(route.helperBase, record.id) : null,
+      }))
       return {
         id: record.id,
         name: config?.instanceNames?.[record.id] ?? record.name ?? record.id,
@@ -330,15 +454,17 @@ export class PluginApi {
         liveSessions: live?.liveSessions ?? record.sessions?.liveSessions ?? 0,
         lastActivityAt: live?.lastActivityAt ?? record.sessions?.lastActivityAt ?? null,
         dshPort: record.dshPort,
-        httpsPort,
-        origin: instanceOrigin,
-        accessUrl: directUrl,
+        path,
+        httpsPort: null,
+        origin: primaryOrigin,
+        accessUrl: record.accessUrl ?? null,
         accessError: record.accessError ?? null,
-        permanentUrl: instancePermanent,
-        serve: serveSnapshot.instances?.[record.id] ?? null,
+        permanentUrl: permanent,
+        routes: instanceRoutes,
+        serve: { configured: Boolean(record.accessUrl), error: record.accessError ?? null, targetPort: record.dshPort },
         qr: {
-          permanent: instancePermanent ? safeQr(instancePermanent) : null,
-          direct: directUrl ? safeQr(directUrl) : null,
+          permanent: permanent ? safeQr(permanent) : null,
+          direct: record.accessUrl ? safeQr(record.accessUrl) : null,
         },
       }
     })
@@ -352,26 +478,36 @@ export class PluginApi {
     const helperInfo = {
       ...helperStatus,
       healthy: helperHealthy,
-      httpsPort: helperHttpsPort,
-      origin: adminOrigin,
+      httpsPort: null,
+      origin: helperBase,
+      basePath: '/dsh/v1/p',
       logTail: (await this.helper.logTail(60)).map((line) => redactSecrets(truncate(line, 400))),
     }
 
     return {
-      v: 1,
+      v: 2,
       environment,
+      gateway: {
+        ...gatewaySnapshot.gateway,
+        configPath: gatewaySnapshot.gateway?.configPath ?? null,
+        ready: Boolean(plan?.available),
+        primaryOrigin,
+        helperBase,
+        routes: routes.length,
+      },
       machine: {
         id: config?.machineId ?? null,
         label: config?.label ?? null,
         secretRotatedAt: config?.secretRotatedAt ?? null,
         defaultInstanceId: config?.defaultInstanceId ?? null,
         tailnetHost: host,
-        helperOrigin: adminOrigin,
-        permanentUrl: helperPublic?.permanentUrl ?? null,
-        qr: helperPublic?.permanentUrl ? safeQr(helperPublic.permanentUrl) : null,
+        helperOrigin: helperBase,
+        permanentUrl: safePermanent(helperBase),
+        qr: safePermanent(helperBase) ? safeQr(safePermanent(helperBase)) : null,
         stateDir: this.state.displayDir(),
       },
       helper: helperInfo,
+      routes,
       setup: {
         required: setupReasons.length > 0,
         reasons: [...new Set(setupReasons)],
@@ -380,16 +516,17 @@ export class PluginApi {
         trustPatch: host && trust === false ? trustPatchSnippet(host) : null,
         launchCommand,
         tailnetHost: host,
-        serveAvailable: serveSnapshot.available,
+        gateway: gatewaySnapshot.gateway,
+        serveAvailable: plan?.available ?? false,
         manual: {
           enabled: manual.enabled,
-          host: currentManual.host,
-          helperHttpsPort: currentManual.helperHttpsPort,
-          instanceHttpsPort: currentManual.instanceHttpsPort,
+          host: manual.host,
+          helperHttpsPort: manual.helperHttpsPort,
+          instanceHttpsPort: manual.instanceHttpsPorts[this.instance.id] ?? null,
           helperHttpPort: helperStatus.port,
-          dshPort: currentRecord?.dshPort ?? this.ctx.webServer.port,
-          ready: currentManual.ready,
-          commands: manualCommands(manual, this.instance.id, helperStatus.port, currentRecord?.dshPort ?? this.ctx.webServer.port),
+          dshPort: records.find((record) => record.id === this.instance.id)?.dshPort ?? this.ctx.webServer.port,
+          ready: false,
+          commands: [],
         },
       },
       currentInstanceId: this.instance.id,
@@ -470,4 +607,36 @@ function readJsonBody(req, limit) {
   })
 }
 
-export { STATE_PATH, ACTION_PATH }
+/** 为公网方式生成可直接粘贴的配置片段，凭据用占位符。 */
+function routeSnippet(route, listen) {
+  const port = Number(String(listen ?? '').split(':').pop()) || 39770
+  const target = `http://127.0.0.1:${port}`
+  if (route.provider === 'cloudflare-tunnel') {
+    return [
+      'ingress:',
+      '  - hostname: dsh.example.com',
+      `    service: ${target}`,
+      '  - service: http_status:404',
+    ].join('\n')
+  }
+  if (route.provider === 'trycloudflare') {
+    return `cloudflared tunnel --url ${target}`
+  }
+  if (route.provider === 'frp') {
+    return [
+      '[[proxies]]',
+      'name = "dsh"',
+      'type = "https"',
+      'customDomains = ["dsh.example.com"]',
+      '[proxies.plugin]',
+      'type = "https2http"',
+      `localAddr = "127.0.0.1:${port}"`,
+      'crtPath = "<证书 fullchain.pem>"',
+      'keyPath = "<证书 privkey.pem>"',
+      '# 不要写 hostHeaderRewrite = "127.0.0.1"',
+    ].join('\n')
+  }
+  return null
+}
+
+export { STATE_PATH, ACTION_PATH, routeSnippet }

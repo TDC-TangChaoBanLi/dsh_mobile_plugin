@@ -19,6 +19,36 @@ window.__ModuleLoader__.load({
       copied: '已复制',
       copyFailed: '复制失败，请手动选择文本',
       setupTitle: '接入状态',
+      gatewayTitle: '内置网关',
+      gatewayDesc: '网关运行在插件里，不依赖 Caddy；它负责 Basic Auth、/dsh/vN 路径和实例转发。',
+      gatewayStatus: '网关状态',
+      gatewayListen: '监听地址',
+      gatewayAuth: '访问密码',
+      gatewayConfig: '网关配置',
+      gatewayUser: '用户名',
+      gatewayPassword: '新密码（留空则不修改）',
+      gatewayPasswordHint: '密码只在首次添加设备时输入一次；App 会加密保存，不需要每次复制。',
+      gatewaySave: '保存并重载',
+      gatewayProbe: '重新探测',
+      gatewayReady: '认证已生效',
+      gatewayNotReady: '未就绪',
+      gatewayNotConfigured: '尚未设置密码',
+      gatewayListenHint: '只允许回环地址，例如 127.0.0.1:39770',
+      routesTitle: '接入方式',
+      routesDesc: '每种方式只指向网关的一个端口；页面只生成一套 /dsh/v1 路径。',
+      routePrimary: '主入口',
+      routeEnable: '启用',
+      routeDisable: '禁用',
+      routeSetPrimary: '设为主入口',
+      routeAddTitle: '添加公网入口',
+      routeProvider: '类型',
+      routeLabel: '名称',
+      routeOrigin: '公网地址',
+      routeOriginPlaceholder: 'https://dsh.example.com',
+      routeAdd: '添加',
+      routeRemove: '删除',
+      routeNoOrigin: '尚未填写公网地址',
+
       setupReady: '全部就绪',
       setupRequired: '还需要完成以下步骤',
       setupTrustMissing: '当前 DSH 未信任 tailnet 域名，浏览器会被 403 拒绝。可自动写入 profile，或复制下面的命令重启 DSH（只需一次）。',
@@ -151,6 +181,15 @@ window.__ModuleLoader__.load({
       'reason.tailscale-https-disabled': 'tailnet 未启用 HTTPS 证书',
       'reason.tailscale-offline': 'Tailscale 处于离线状态',
       'reason.tailnet-dns-missing': '无法取得 tailnet 域名（请启用 MagicDNS）',
+      'reason.gateway-auth-missing': '网关尚未设置访问密码',
+      'reason.gateway-missing': '内置网关未启动',
+      'reason.gateway-not-running': '内置网关未运行',
+      'reason.gateway-auth-bypass': '网关没有执行 Basic Auth',
+      'reason.gateway-config-invalid': '网关配置无效',
+      'reason.gateway-reload-failed': '网关重启失败',
+      'reason.gateway-upstream-error': '网关无法连接 DSH/helper',
+      'reason.gateway-disabled': '网关已禁用',
+
       'reason.trusted-host-missing': 'DSH 缺少 --trusted-host',
       'reason.trust-unknown': '无法确认 DSH 的可信域名配置',
       'reason.serve-unavailable': '无法读取 Serve 状态',
@@ -178,6 +217,36 @@ window.__ModuleLoader__.load({
       copied: 'Copied',
       copyFailed: 'Copy failed; select the text manually',
       setupTitle: 'Setup',
+      gatewayTitle: 'Built-in gateway',
+      gatewayDesc: 'The gateway runs inside the plugin (no Caddy). It enforces Basic Auth, /dsh/vN paths, and instance routing.',
+      gatewayStatus: 'Gateway status',
+      gatewayListen: 'Listen address',
+      gatewayAuth: 'Access password',
+      gatewayConfig: 'Gateway config',
+      gatewayUser: 'Username',
+      gatewayPassword: 'New password (leave blank to keep)',
+      gatewayPasswordHint: 'Enter the password once when adding a device; the app stores it encrypted and reuses it.',
+      gatewaySave: 'Save and reload',
+      gatewayProbe: 'Probe again',
+      gatewayReady: 'Auth enforced',
+      gatewayNotReady: 'Not ready',
+      gatewayNotConfigured: 'Password not set',
+      gatewayListenHint: 'Loopback only, for example 127.0.0.1:39770',
+      routesTitle: 'Access routes',
+      routesDesc: 'Every route points at one gateway port; the public path is always /dsh/v1.',
+      routePrimary: 'Primary',
+      routeEnable: 'Enable',
+      routeDisable: 'Disable',
+      routeSetPrimary: 'Set primary',
+      routeAddTitle: 'Add public entry',
+      routeProvider: 'Type',
+      routeLabel: 'Label',
+      routeOrigin: 'Public origin',
+      routeOriginPlaceholder: 'https://dsh.example.com',
+      routeAdd: 'Add',
+      routeRemove: 'Delete',
+      routeNoOrigin: 'No public origin yet',
+
       setupReady: 'Everything is ready',
       setupRequired: 'A few steps remain',
       setupTrustMissing: 'This DSH process does not trust the tailnet hostname, so browsers receive 403. Write the profile setting automatically, or restart DSH once with the command below.',
@@ -310,6 +379,15 @@ window.__ModuleLoader__.load({
       'reason.tailscale-https-disabled': 'HTTPS certificates are not enabled on the tailnet',
       'reason.tailscale-offline': 'Tailscale is offline',
       'reason.tailnet-dns-missing': 'Tailnet DNS name unavailable (enable MagicDNS)',
+      'reason.gateway-auth-missing': 'Gateway password is not set',
+      'reason.gateway-missing': 'Built-in gateway is not running',
+      'reason.gateway-not-running': 'Built-in gateway is not running',
+      'reason.gateway-auth-bypass': 'Gateway is not enforcing Basic Auth',
+      'reason.gateway-config-invalid': 'Gateway config is invalid',
+      'reason.gateway-reload-failed': 'Gateway restart failed',
+      'reason.gateway-upstream-error': 'Gateway cannot reach DSH/helper',
+      'reason.gateway-disabled': 'Gateway is disabled',
+
       'reason.trusted-host-missing': 'DSH is missing --trusted-host',
       'reason.trust-unknown': 'Cannot confirm DSH trusted-host configuration',
       'reason.serve-unavailable': 'Cannot read Serve status',
@@ -404,7 +482,7 @@ window.__ModuleLoader__.load({
         inFlight = (async () => {
           set({ loading: true });
           try {
-            const response = await fetch('/dsh-mobile/api/state', {
+            const response = await fetch('dsh-mobile/api/state', {
               credentials: 'same-origin',
               cache: 'no-store',
             });
@@ -425,7 +503,7 @@ window.__ModuleLoader__.load({
       const act = async (action, payload = {}) => {
         set({ busy: action, notice: null });
         try {
-          const response = await fetch('/dsh-mobile/api/action', {
+          const response = await fetch('dsh-mobile/api/action', {
             method: 'POST',
             credentials: 'same-origin',
             headers: { 'content-type': 'application/json' },
@@ -582,7 +660,7 @@ window.__ModuleLoader__.load({
               h('span', null, `${t('liveSessions')} `, h('b', null, String(instance.liveSessions))),
               h('span', null, `${t('lastActivity')} `, h('b', null, formatTime(instance.lastActivityAt, t)))),
             h('div', { className: 'dshmr-hint' },
-              `DSH :${instance.dshPort ?? '—'} · HTTPS :${instance.httpsPort ?? '—'} · `,
+              `DSH :${instance.dshPort ?? '—'} · 路径 ${instance.path ? `/dsh/${instance.path}` : '—'} · `,
               h(Badge, { tone: serveTone }, serveText))),
           h('div', { className: 'dshmr-actions', style: { marginTop: 0 } },
             isDefault ? null : h(Button, {
@@ -725,76 +803,122 @@ window.__ModuleLoader__.load({
         link(t('consoleAcl'), 'https://login.tailscale.com/admin/acls'));
     }
 
-    function ManualCard({ state, busy, act, t }) {
-      const manual = state.setup?.manual || {};
-      const [host, setHost] = useState(manual.host || '');
-      const [helperPort, setHelperPort] = useState(manual.helperHttpsPort ?? '');
-      const [instancePort, setInstancePort] = useState(manual.instanceHttpsPort ?? '');
+    function GatewayCard({ state, busy, act, t }) {
+      const gateway = state.gateway || {};
+      const [user, setUser] = useState(gateway.user || 'dsh');
+      const [password, setPassword] = useState('');
+      const [listen, setListen] = useState(gateway.listen || '127.0.0.1:39770');
       useEffect(() => {
-        setHost(manual.host || '');
-        setHelperPort(manual.helperHttpsPort ?? '');
-        setInstancePort(manual.instanceHttpsPort ?? '');
-      }, [manual.host, manual.helperHttpsPort, manual.instanceHttpsPort]);
-      const save = (enabled) => act('save-manual', {
-        enabled,
-        host,
-        helperHttpsPort: helperPort,
-        instanceHttpsPort: instancePort,
-      });
-      return h(Card, { title: t('manualTitle'), description: t('manualDesc') },
-        h(Row, { label: t('manualEnable') },
-          h(Badge, { tone: manual.enabled ? 'ok' : 'warn' }, manual.enabled ? t('yes') : t('no'))),
-        h('div', { style: { marginTop: 10 } },
-          h('div', { className: 'dshmr-link-label' }, t('manualHost')),
+        setUser(gateway.user || 'dsh');
+        setListen(gateway.listen || '127.0.0.1:39770');
+      }, [gateway.user, gateway.listen]);
+      const save = () => act('save-gateway', { user, password, listen });
+      return h(Card, { title: t('gatewayTitle'), description: t('gatewayDesc') },
+        h(Row, { label: t('gatewayStatus') },
+          h(Badge, { tone: gateway.ok ? 'ok' : gateway.authConfigured ? 'warn' : 'bad' },
+            gateway.ok ? t('gatewayReady') : gateway.authConfigured ? t('gatewayNotReady') : t('gatewayNotConfigured'))),
+        h(Row, { label: t('gatewayListen') }, h('span', { className: 'dshmr-mono' }, gateway.listen || '—')),
+        h(Row, { label: t('gatewayConfig') }, h('span', { className: 'dshmr-mono' }, gateway.configPath || '—')),
+        gateway.error ? h('div', { className: 'dshmr-alert', style: { marginTop: 8 } }, gateway.error) : null,
+        h('div', { className: 'dshmr-link-row', style: { marginTop: 10 } },
+          h('input', {
+            className: 'dshmr-input',
+            value: listen,
+            onChange: (event) => setListen(event.target.value),
+            placeholder: '127.0.0.1:39770',
+          })),
+        h('p', { className: 'dshmr-hint', style: { marginTop: 6 } }, t('gatewayListenHint')),
+        h('div', { className: 'dshmr-link-row', style: { marginTop: 8 } },
+          h('input', {
+            className: 'dshmr-input',
+            value: user,
+            onChange: (event) => setUser(event.target.value),
+            placeholder: t('gatewayUser'),
+          }),
+          h('input', {
+            className: 'dshmr-input',
+            type: 'password',
+            value: password,
+            onChange: (event) => setPassword(event.target.value),
+            placeholder: t('gatewayPassword'),
+          })),
+        h('p', { className: 'dshmr-hint', style: { marginTop: 6 } }, t('gatewayPasswordHint')),
+        h('div', { className: 'dshmr-actions' },
+          h(Button, { variant: 'primary', onClick: save, disabled: Boolean(busy) }, t('gatewaySave')),
+          h(Button, { onClick: () => act('probe-gateway'), disabled: Boolean(busy) }, t('gatewayProbe'))));
+    }
+
+    function RoutesCard({ state, busy, act, t }) {
+      const routes = Array.isArray(state.routes) ? state.routes : [];
+      const [provider, setProvider] = useState('cloudflare-tunnel');
+      const [label, setLabel] = useState('');
+      const [origin, setOrigin] = useState('');
+      const add = () => {
+        const id = `public-${Date.now().toString(36)}`;
+        act('save-route', {
+          route: {
+            id,
+            kind: 'external',
+            provider,
+            label: label.trim() || provider,
+            enabled: true,
+            publicOrigin: origin.trim(),
+          },
+        });
+      };
+      return h(Card, { title: t('routesTitle'), description: t('routesDesc') },
+        routes.map((route) => h('div', { key: route.id, className: 'dshmr-linkbox', style: { marginBottom: 10 } },
+          h('div', { className: 'dshmr-link-row' },
+            h('div', { className: 'dshmr-link-label' }, `${route.label} · ${route.provider}`),
+            route.primary ? h(Badge, { tone: 'ok' }, t('routePrimary')) : null,
+            h(Badge, { tone: route.enabled ? 'ok' : 'warn' }, route.enabled ? t('routeEnable') : t('routeDisable'))),
+          h('div', { className: 'dshmr-hint' }, route.origin || t('routeNoOrigin')),
+          route.error ? h('div', { className: 'dshmr-alert', style: { marginTop: 6 } }, route.error) : null,
+          route.permanentUrl ? h('div', { className: 'dshmr-link-row', style: { marginTop: 6 } },
+            h('div', { className: 'dshmr-link', title: route.permanentUrl }, route.permanentUrl),
+            h(CopyButton, { text: route.permanentUrl, t })) : null,
+          route.qr?.dataUri ? h('div', { className: 'dshmr-qr' }, h('img', { src: route.qr.dataUri, alt: `${route.label} QR` })) : null,
+          route.snippet ? h('pre', { className: 'dshmr-code' }, route.snippet) : null,
+          h('div', { className: 'dshmr-actions' },
+            h(Button, {
+              onClick: () => act('set-route-enabled', { id: route.id, enabled: !route.enabled }),
+              disabled: Boolean(busy),
+            }, route.enabled ? t('routeDisable') : t('routeEnable')),
+            route.enabled && !route.primary ? h(Button, {
+              onClick: () => act('set-primary-route', { id: route.id }),
+              disabled: Boolean(busy),
+            }, t('routeSetPrimary')) : null,
+            route.kind === 'external' ? h(Button, {
+              variant: 'danger',
+              onClick: () => act('delete-route', { id: route.id }),
+              disabled: Boolean(busy),
+            }, t('routeRemove')) : null))),
+        h('div', { style: { marginTop: 12 } },
+          h('div', { className: 'dshmr-link-label' }, t('routeAddTitle')),
+          h('div', { className: 'dshmr-link-row', style: { marginTop: 4 } },
+            h('select', {
+              className: 'dshmr-input',
+              value: provider,
+              onChange: (event) => setProvider(event.target.value),
+            },
+            h('option', { value: 'cloudflare-tunnel' }, 'Cloudflare Tunnel'),
+            h('option', { value: 'trycloudflare' }, 'TryCloudflare'),
+            h('option', { value: 'frp' }, 'frp'),
+            h('option', { value: 'manual' }, 'Manual')),
+            h('input', {
+              className: 'dshmr-input',
+              value: label,
+              onChange: (event) => setLabel(event.target.value),
+              placeholder: t('routeLabel'),
+            })),
           h('div', { className: 'dshmr-link-row', style: { marginTop: 4 } },
             h('input', {
               className: 'dshmr-input',
-              value: host,
-              placeholder: t('manualHostPlaceholder'),
-              onChange: (event) => setHost(event.target.value),
-            }))),
-        h('div', { className: 'dshmr-link-row', style: { marginTop: 8, alignItems: 'flex-start' } },
-          h('div', { style: { flex: 1, minWidth: 0 } },
-            h('div', { className: 'dshmr-link-label' }, t('manualHelperPort')),
-            h('input', {
-              className: 'dshmr-input',
-              style: { width: '100%', marginTop: 4 },
-              value: helperPort,
-              placeholder: '443',
-              inputMode: 'numeric',
-              onChange: (event) => setHelperPort(event.target.value),
-            })),
-          h('div', { style: { flex: 1, minWidth: 0 } },
-            h('div', { className: 'dshmr-link-label' }, t('manualInstancePort')),
-            h('input', {
-              className: 'dshmr-input',
-              style: { width: '100%', marginTop: 4 },
-              value: instancePort,
-              placeholder: '8443',
-              inputMode: 'numeric',
-              onChange: (event) => setInstancePort(event.target.value),
-            }))),
-        h('p', { className: 'dshmr-hint', style: { marginTop: 6 } }, t('manualPortHint')),
-        h(Row, { label: t('manualHelperHttp') }, manual.helperHttpPort ?? '—'),
-        h(Row, { label: t('manualDshPort') }, manual.dshPort ?? '—'),
-        h('p', { className: 'dshmr-hint', style: { marginTop: 6 } }, t('manualLocalHint')),
-        manual.enabled
-          ? h('p', { className: 'dshmr-hint', style: { marginTop: 8 } },
-            manual.ready ? t('manualReady') : t('manualIncomplete'))
-          : h('p', { className: 'dshmr-hint', style: { marginTop: 8 } }, t('manualHint')),
-        manual.enabled && Array.isArray(manual.commands) && manual.commands.length
-          ? h('div', null,
-            h('div', { className: 'dshmr-link-label', style: { marginTop: 10 } }, t('manualCommands')),
-            h('pre', { className: 'dshmr-code' }, manual.commands.join('\n')),
-            h('p', { className: 'dshmr-hint' }, t('manualTargetHint')),
-            h('div', { className: 'dshmr-actions' },
-              h(CopyButton, { text: manual.commands.join('\n'), t })))
-          : null,
-        h('div', { className: 'dshmr-actions' },
-          h(Button, { variant: 'primary', onClick: () => save(true), disabled: Boolean(busy) }, t('manualSave')),
-          manual.enabled
-            ? h(Button, { onClick: () => save(false), disabled: Boolean(busy) }, t('manualDisable'))
-            : null));
+              value: origin,
+              onChange: (event) => setOrigin(event.target.value),
+              placeholder: t('routeOriginPlaceholder'),
+            }),
+            h(Button, { variant: 'primary', onClick: add, disabled: Boolean(busy) || !origin.trim() }, t('routeAdd')))));
     }
 
     function EnvironmentCard({ state, busy, act, t }) {
@@ -998,8 +1122,9 @@ window.__ModuleLoader__.load({
         state.error ? h('div', { className: 'dshmr-alert' }, `${t('errorPrefix')}${state.error}`) : null,
         state.busy ? h('div', { className: 'dshmr-hint' }, `${t('busy')} (${state.busy})`) : null,
         h(SetupCard, { state: data, busy, act, t }),
+        h(GatewayCard, { state: data, busy, act, t }),
+        h(RoutesCard, { state: data, busy, act, t }),
         !data.setup?.manual?.enabled ? h(TailscaleConsoleCard, { state: data, t }) : null,
-        h(ManualCard, { state: data, busy, act, t }),
         h(EnvironmentCard, { state: data, busy, act, t }),
         h(MachineCard, { state: data, busy, act, t }),
         h(HelperCard, { state: data, busy, act, t }),

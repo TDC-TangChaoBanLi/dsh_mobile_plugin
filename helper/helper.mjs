@@ -90,6 +90,34 @@ function bearer(req) {
   return match ? match[1].trim() : null
 }
 
+/**
+ * 机器密钥：优先使用网关专用头，保留 Bearer 兼容本地直连。
+ * 网关的 Basic Auth 会占用 Authorization，所以通过 Caddy 时必须用专用头。
+ */
+function machineSecret(req) {
+  const custom = String(req.headers['x-dsh-mobile-secret'] ?? '').trim()
+  return custom || bearer(req)
+}
+
+/** 规范化 helper 的公开基础路径；空字符串表示挂在根路径。 */
+function normalizeBasePath(value) {
+  let text = String(value ?? '').trim()
+  if (!text || text === '/') return ''
+  if (!text.startsWith('/')) text = `/${text}`
+  text = text.replace(/\/+$/, '')
+  if (text.split('/').some((segment) => segment === '.' || segment === '..')) return ''
+  return text
+}
+
+/** 去掉配置里的公开 basePath，得到 helper 内部路径。 */
+function stripBasePath(pathname, config) {
+  const base = normalizeBasePath(config?.settings?.helperBasePath)
+  if (!base) return pathname
+  if (pathname === base) return '/'
+  if (pathname.startsWith(`${base}/`)) return pathname.slice(base.length) || '/'
+  return pathname
+}
+
 function schemeOf(req) {
   const forwarded = String(req.headers['x-forwarded-proto'] ?? '').split(',')[0].trim()
   if (forwarded === 'https' || forwarded === 'http') return forwarded
@@ -203,9 +231,13 @@ export async function createHelper(options) {
           liveSessions: Number(record.sessions?.liveSessions ?? 0),
           lastActivityAt: record.sessions?.lastActivityAt ?? null,
           dshPort: record.dshPort ?? null,
-          httpsPort: config?.ports?.instances?.[record.id] ?? record.httpsPort ?? null,
+          path: record.path ?? null,
+          httpsPort: record.httpsPort ?? null,
           accessUrl: record.accessUrl ?? null,
           accessError: record.accessError ?? null,
+          routes: record.routes && typeof record.routes === 'object' ? record.routes : {},
+          primaryRouteId: record.primaryRouteId ?? null,
+          helperBase: record.helperBase ?? null,
           tailnetHost: record.tailnetHost ?? null,
           state: record.state ?? 'unknown',
         })
@@ -242,13 +274,56 @@ export async function createHelper(options) {
     return changed
   }
 
+  function routeCatalog(config, records, req) {
+    const configured = Array.isArray(config?.settings?.routes) ? config.settings.routes : []
+    const byId = new Map(configured.map((route) => [route.id, route]))
+    const found = new Map()
+    for (const record of records) {
+      for (const [routeId, value] of Object.entries(record.routes ?? {})) {
+        if (!value || typeof value !== 'object' || !value.origin) continue
+        if (!found.has(routeId)) found.set(routeId, value.origin)
+      }
+    }
+    const fallbackOrigin = originOf(req, options.actualPort)
+    const basePath = normalizeBasePath(config?.settings?.helperBasePath)
+    const primaryId = config?.settings?.primaryRouteId ?? null
+    const routes = []
+    for (const [routeId, origin] of found) {
+      const meta = byId.get(routeId) ?? {}
+      const provider = String(meta.provider ?? routeId)
+      routes.push({
+        id: routeId,
+        provider,
+        label: String(meta.label ?? routeId),
+        helperBase: `${origin}${basePath}`,
+        public: meta.kind !== 'tailscale' || provider === 'tailscale-funnel',
+        sse: provider !== 'trycloudflare',
+        primary: routeId === primaryId,
+      })
+    }
+    if (routes.length === 0) {
+      routes.push({
+        id: primaryId ?? 'current',
+        provider: 'unknown',
+        label: '当前入口',
+        helperBase: `${fallbackOrigin}${basePath}`,
+        public: true,
+        sse: true,
+        primary: true,
+      })
+    }
+    if (!routes.some((route) => route.primary)) routes[0].primary = true
+    return { routes, basePath, secret: config?.secret ?? '' }
+  }
+
   async function buildStatus(req) {
     const config = await readConfig()
     const records = await readInstances(config)
     await noteTransitions(records)
-    const origin = originOf(req, options.actualPort)
-    const secret = config?.secret ?? ''
+    const catalog = routeCatalog(config, records, req)
     const helperVersion = VERSION
+    const primaryRoute = catalog.routes.find((route) => route.primary) ?? catalog.routes[0]
+    const permanentFor = (base, instanceId = null) => `${base}/${catalog.secret}/${instanceId ? `i/${encodeURIComponent(instanceId)}` : ''}`
     return {
       v: 1,
       serverTime: nowIso(),
@@ -257,22 +332,48 @@ export async function createHelper(options) {
         label: config?.label ?? null,
         tailnetHost: records.find((record) => record.tailnetHost)?.tailnetHost ?? null,
         helperVersion,
+        gateway: {
+          required: true,
+          basicAuth: true,
+          basePath: catalog.basePath,
+        },
+        routes: catalog.routes.map((route) => ({
+          ...route,
+          permanentUrl: permanentFor(route.helperBase),
+        })),
       },
-      instances: records.map((record) => ({
-        id: record.id,
-        name: record.name,
-        online: record.online,
-        activeSessions: record.activeSessions,
-        liveSessions: record.liveSessions,
-        lastActivityAt: record.lastActivityAt,
-        dshPort: record.dshPort,
-        httpsPort: record.httpsPort,
-        serveState: record.accessUrl ? 'ready' : 'pending',
-        accessUrl: record.accessUrl,
-        permanentUrl: `${origin}/p/${secret}/i/${encodeURIComponent(record.id)}`,
-        error: record.accessError,
-      })),
-      permanentUrl: `${origin}/p/${secret}/`,
+      instances: records.map((record) => {
+        const routeLinks = catalog.routes.map((route) => {
+          const value = record.routes?.[route.id] ?? null
+          return {
+            routeId: route.id,
+            provider: route.provider,
+            label: route.label,
+            origin: value?.origin ?? null,
+            accessUrl: value?.accessUrl ?? null,
+            permanentUrl: permanentFor(route.helperBase, record.id),
+            error: value?.error ?? (value ? null : 'route-origin-missing'),
+          }
+        })
+        const primary = routeLinks.find((item) => item.routeId === primaryRoute.id) ?? routeLinks[0]
+        return {
+          id: record.id,
+          name: record.name,
+          online: record.online,
+          activeSessions: record.activeSessions,
+          liveSessions: record.liveSessions,
+          lastActivityAt: record.lastActivityAt,
+          dshPort: record.dshPort,
+          path: record.path,
+          httpsPort: record.httpsPort,
+          serveState: primary?.accessUrl ? 'ready' : 'pending',
+          accessUrl: primary?.accessUrl ?? record.accessUrl ?? null,
+          permanentUrl: primary?.permanentUrl ?? null,
+          routes: routeLinks,
+          error: record.accessError,
+        }
+      }),
+      permanentUrl: permanentFor(primaryRoute.helperBase),
       counts: {
         instances: records.length,
         online: records.filter((record) => record.online).length,
@@ -287,7 +388,7 @@ export async function createHelper(options) {
       sendJson(res, 503, { v: 1, error: { code: 'unavailable', message: 'helper has no machine configuration' } })
       return false
     }
-    if (!safeEqual(bearer(req), secret)) {
+    if (!safeEqual(machineSecret(req), secret)) {
       sendJson(res, 401, { v: 1, error: { code: 'unauthorized', message: 'missing or invalid machine secret' } })
       return false
     }
@@ -365,7 +466,8 @@ export async function createHelper(options) {
 
   const server = createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', `http://${req.headers.host ?? '127.0.0.1'}`)
-    const pathname = url.pathname
+    const config = await readConfig()
+    const pathname = stripBasePath(url.pathname, config)
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.writeHead(405, { allow: 'GET, HEAD', 'cache-control': 'no-store' })
       res.end()
@@ -395,11 +497,21 @@ export async function createHelper(options) {
         sendJson(res, 404, { v: 1, error: { code: 'not-found', message: 'unknown instance' } })
         return
       }
-      if (!record.accessUrl) {
+      const wanted = url.searchParams.get('route')
+      if (wanted && !record.routes?.[wanted]) {
+        sendJson(res, 404, { v: 1, error: { code: 'not-found', message: 'unknown route' } })
+        return
+      }
+      const primaryId = record.primaryRouteId ?? config?.settings?.primaryRouteId ?? null
+      const selected = wanted
+        ? record.routes?.[wanted]
+        : record.routes?.[primaryId] ?? Object.values(record.routes ?? {})[0] ?? null
+      const tokenUrl = selected?.accessUrl ?? record.accessUrl
+      if (!tokenUrl) {
         sendJson(res, 503, { v: 1, error: { code: 'unavailable', message: 'instance has no current token URL' } })
         return
       }
-      sendJson(res, 200, { v: 1, url: record.accessUrl })
+      sendJson(res, 200, { v: 1, url: tokenUrl, route: wanted ?? primaryId ?? null })
       return
     }
     if (pathname === '/v1/events') {
@@ -444,9 +556,8 @@ export async function createHelper(options) {
       await startWatching()
       return
     }
-    const permanent = pathname.match(/^\/p\/([A-Za-z0-9_-]{20,})(?:\/i\/([^/]+))?\/?$/)
+    const permanent = pathname.match(/^\/(?:p\/)?([A-Za-z0-9_-]{20,})(?:\/i\/([^/]+))?\/?$/)
     if (permanent) {
-      const config = await readConfig()
       if (!config || !safeEqual(permanent[1], config.secret)) {
         sendJson(res, 404, { v: 1, error: { code: 'not-found', message: 'unknown link' } })
         return
@@ -464,14 +575,21 @@ export async function createHelper(options) {
         })
         return
       }
-      if (!record.accessUrl) {
+      const requestOrigin = originOf(req, options.actualPort)
+      const routeLinks = Object.values(record.routes ?? {}).filter((value) => value && value.accessUrl)
+      const selected = routeLinks.find((value) => value.origin === requestOrigin)
+        ?? record.routes?.[config?.settings?.primaryRouteId]
+        ?? routeLinks[0]
+        ?? null
+      const target = selected?.accessUrl ?? record.accessUrl
+      if (!target) {
         sendText(res, 503, 'This DSH instance has no current token URL yet.\n', {
           'referrer-policy': 'no-referrer',
         })
         return
       }
       res.writeHead(302, {
-        location: record.accessUrl,
+        location: target,
         'cache-control': 'no-store',
         'referrer-policy': 'no-referrer',
       })

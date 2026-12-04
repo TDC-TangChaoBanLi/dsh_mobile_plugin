@@ -1,6 +1,6 @@
 # dsh-mobile-remote
 
-DSH bundle：把本机 DSH 实例发布到 Tailscale tailnet，提供永久入口、二维码、只读 helper 和事件流，供手机浏览器与 Android App 使用。
+DSH bundle：把本机 DSH 实例通过本地内置网关发布到 Tailscale 或公网，提供 Basic Auth、`/dsh/vN` 路径、永久入口、二维码、只读 helper 和事件流。
 
 ## 安装
 
@@ -44,14 +44,14 @@ Windows 上先按普通用户运行；如果页面报 `tailscale-permission`，�
 
 DSH 每次启动都会生成新的进程 token。插件不会把 token 固定下来：
 
-- 直达链接包含当前 token，形如 `https://<主机>:<端口>/?token=<token>`，DSH 重启后失效。
-- 永久入口形如 `https://<主机>/p/<配对密钥>/`，本身不包含 DSH token。
+- 直达链接包含当前 token，形如 `https://<入口>/dsh/v1/?token=<token>`，DSH 重启后失效。
+- 永久入口形如 `https://<入口>/dsh/v1/p/<配对密钥>/`，本身不包含 DSH token。
 - helper 收到永久入口请求时，读取 `instances/<id>.json` 中最新的 token URL，再返回 302。
 - 插件按 `settings.heartbeatMs`（默认 10 秒）刷新实例记录，因此 DSH 重启后永久入口会在下一次心跳后恢复。
 
 永久入口里固定的是每台机器的配对密钥，不是 DSH token。它相当于一把 bearer 凭据，应当按密码对待；泄露后在页面轮换密钥即可让所有旧链接失效。
 
-完整的原理、四个端口、Windows/Linux/容器/WSL 教程、手动配置和手机连接说明见 [docs/DETAIL.md](docs/DETAIL.md)。总仓库文档：
+完整的原理、单端口路径、内置网关、Windows/Linux/容器/WSL 教程和手机连接说明见 [docs/DETAIL.md](docs/DETAIL.md) 与总仓库 [公网接入](https://github.com/TDC-TangChaoBanLi/dsh_mobile_web/blob/main/docs/public-access.md)。总仓库文档：
 
 - <https://github.com/TDC-TangChaoBanLi/dsh_mobile_web>
 - <https://github.com/TDC-TangChaoBanLi/dsh_mobile_web/blob/main/docs/install.md>
@@ -71,9 +71,10 @@ node --check index.js
 
 | 路径 | 作用 |
 | --- | --- |
-| `index.js` | Host 入口：状态、helper、Serve、事件、路由 |
-| `src/` | 环境探测、状态、链接、QR、Serve、自启、发现 |
+| `index.js` | Host 入口：状态、helper、网关、事件、路由 |
+| `src/` | 环境探测、状态、链接、QR、内置网关、路由、自启、发现 |
 | `helper/helper.mjs` | 独立只读 helper 进程 |
+| `gateway/gateway.mjs` | 内置单端口网关进程 |
 | `client.js` | Settings 页面的浏览器模块 |
 | `locale/` | 插件标题/说明/详情元数据 |
 | `docs/DETAIL.md` | 功能、安全、限制与排障 |

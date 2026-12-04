@@ -1,8 +1,8 @@
 {
   "name": "dsh-mobile-remote",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "private": true,
-  "description": "Expose DSH instances to a tailnet with Tailscale Serve, permanent links, a read-only helper, and a mobile dashboard.",
+  "description": "Expose DSH instances through a local Caddy gateway with Basic Auth, /dsh/vN paths, permanent links, a read-only helper, and a mobile dashboard.",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -19,6 +19,7 @@
     "cordis.patch.yml",
     "src",
     "helper",
+    "gateway",
     "vendor",
     "locale/*.json",
     "docs",
@@ -45,6 +46,6 @@
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "check": "node --check index.js && node --check client.js && node --check helper/helper.mjs"
+    "check": "node --check index.js && node --check client.js && node --check helper/helper.mjs && node --check gateway/gateway.mjs && node --check src/gateway.js && node --check src/routes.js"
   }
 }

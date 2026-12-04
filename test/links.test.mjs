@@ -14,6 +14,12 @@ test('moves the launch token onto the tailnet origin', () => {
   assert.equal(url, 'https://host.tailnet.ts.net:8443/?token=abc_DEF-123')
 })
 
+test('moves the launch token under /dsh/vN', () => {
+  const url = buildTokenUrl('http://127.0.0.1:3080/?token=abc_DEF-123', 'https://host.ts.net', 'v1')
+  assert.equal(url, 'https://host.ts.net/dsh/v1/?token=abc_DEF-123')
+  assert.throws(() => buildTokenUrl('http://127.0.0.1:3080/?token=x', 'https://host.ts.net', '../x'))
+})
+
 test('extractToken rejects a URL without a token', () => {
   assert.throws(() => extractToken('http://127.0.0.1:3080/'), /no token/)
 })
@@ -24,11 +30,13 @@ test('httpsOrigin omits the default port', () => {
   assert.throws(() => httpsOrigin('', 443))
 })
 
-test('permanent links carry the secret and optional instance', () => {
+test('permanent links carry the secret under the helper base path', () => {
   const secret = 'a'.repeat(43)
-  assert.equal(permanentUrl('https://host.ts.net', secret), `https://host.ts.net/p/${secret}/`)
-  assert.equal(permanentUrl('https://host.ts.net', secret, 'abc123'), `https://host.ts.net/p/${secret}/i/abc123`)
-  assert.throws(() => permanentUrl('https://host.ts.net', 'short'))
+  const base = 'https://host.ts.net/dsh/v1/p'
+  assert.equal(permanentUrl(base, secret), `${base}/${secret}/`)
+  assert.equal(permanentUrl(base, secret, 'abc123'), `${base}/${secret}/i/abc123`)
+  assert.throws(() => permanentUrl(base, 'short'))
+  assert.throws(() => permanentUrl('https://host.ts.net/dsh/v1/p?x=1', secret))
 })
 
 test('a port-less trusted-host entry covers every port', () => {

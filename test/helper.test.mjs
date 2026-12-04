@@ -134,3 +134,75 @@ test('streams SSE and enforces secret rotation', async () => {
     await ctx.close()
   }
 })
+
+test('serves under /dsh/v1/p with custom secret header and route links', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-mobile-helper-base-'))
+  const probe = createServer((socket) => socket.end())
+  await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve))
+  const dshPort = probe.address().port
+  const state = new StateStore({ dir, home: tmpdir(), label: 'helper-base' })
+  await state.init()
+  const secret = state.config.secret
+  await state.updateConfig((config) => ({
+    ...config,
+    settings: {
+      ...config.settings,
+      helperBasePath: '/dsh/v1/p',
+      routes: [{
+        id: 'cf',
+        kind: 'external',
+        provider: 'cloudflare-tunnel',
+        label: 'Cloudflare',
+        enabled: true,
+        httpsPort: null,
+        publicOrigin: 'https://dsh.example.com',
+      }],
+      primaryRouteId: 'cf',
+    },
+  }))
+  const instance = {
+    id: 'abc123def456',
+    name: 'web',
+    dshPort,
+    path: 'v1',
+    state: 'running',
+    accessUrl: 'https://dsh.example.com/dsh/v1/?token=t',
+    routes: {
+      cf: {
+        origin: 'https://dsh.example.com',
+        accessUrl: 'https://dsh.example.com/dsh/v1/?token=t',
+        permanentUrl: null,
+        error: null,
+      },
+    },
+    primaryRouteId: 'cf',
+    helperBase: 'https://dsh.example.com/dsh/v1/p',
+    sessions: { activeSessions: 0, liveSessions: 0, lastActivityAt: null },
+  }
+  await state.saveInstance(instance)
+  const helper = await createHelper({ stateDir: dir, port: 0 })
+  const base = `http://127.0.0.1:${helper.port}`
+  try {
+    assert.equal((await fetch(`${base}/dsh/v1/p/healthz`)).status, 200)
+    assert.equal((await fetch(`${base}/dsh/v1/p/v1/status`)).status, 401)
+    const statusResponse = await fetch(`${base}/dsh/v1/p/v1/status`, {
+      headers: { 'x-dsh-mobile-secret': secret },
+    })
+    assert.equal(statusResponse.status, 200)
+    const status = await statusResponse.json()
+    assert.equal(status.machine.routes[0].id, 'cf')
+    assert.equal(status.instances[0].accessUrl, 'https://dsh.example.com/dsh/v1/?token=t')
+    assert.match(status.instances[0].permanentUrl, /\/dsh\/v1\/p\/[A-Za-z0-9_-]+\/i\/abc123def456$/)
+    const redirect = await fetch(`${base}/dsh/v1/p/${secret}/`, { redirect: 'manual' })
+    assert.equal(redirect.status, 302)
+    assert.equal(redirect.headers.get('location'), 'https://dsh.example.com/dsh/v1/?token=t')
+    const token = await (await fetch(`${base}/dsh/v1/p/v1/instances/abc123def456/token?route=cf`, {
+      headers: { 'x-dsh-mobile-secret': secret },
+    })).json()
+    assert.equal(token.url, 'https://dsh.example.com/dsh/v1/?token=t')
+  } finally {
+    await helper.close()
+    await new Promise((resolve) => probe.close(resolve))
+    await rm(dir, { recursive: true, force: true })
+  }
+})

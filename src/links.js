@@ -14,6 +14,26 @@ export function normalizeOrigin(value) {
   return url.origin
 }
 
+/**
+ * 规范化带路径的对外基础地址，例如 https://host/dsh/v1/p。
+ * 只保留 scheme、authority 和干净路径，不接受查询、片段、用户信息和 ..。
+ */
+export function normalizeBaseUrl(value) {
+  const url = new URL(String(value))
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error(`unsupported base url protocol: ${url.protocol}`)
+  }
+  if (url.username || url.password || url.search || url.hash) {
+    throw new Error('base url cannot carry credentials, query, or fragment')
+  }
+  const segments = url.pathname.split('/').filter(Boolean)
+  if (segments.some((segment) => segment === '.' || segment === '..')) {
+    throw new Error('base url cannot contain dot segments')
+  }
+  const suffix = segments.length ? `/${segments.join('/')}` : ''
+  return `${url.origin}${suffix}`
+}
+
 /** Build `https://host` or `https://host:port`, omitting the default port. */
 export function httpsOrigin(host, port) {
   const name = normalizeDnsName(host)
@@ -33,20 +53,26 @@ export function extractToken(authenticatedUrl) {
   return token
 }
 
-/** Move a DSH tokenized URL onto the public tailnet origin. */
-export function buildTokenUrl(authenticatedUrl, publicOrigin) {
+/** Move a DSH tokenized URL onto the public origin, optionally under /dsh/vN. */
+export function buildTokenUrl(authenticatedUrl, publicOrigin, instancePath = null) {
   const token = extractToken(authenticatedUrl)
   const origin = normalizeOrigin(publicOrigin)
-  return `${origin}/?token=${encodeURIComponent(token)}`
+  if (instancePath === null) return `${origin}/?token=${encodeURIComponent(token)}`
+  const path = String(instancePath)
+  if (!/^v[1-9][0-9]{0,2}$/.test(path)) throw new Error(`invalid instance path: ${path}`)
+  return `${origin}/dsh/${path}/?token=${encodeURIComponent(token)}`
 }
 
-/** Machine-level permanent link; no instance id goes to the default instance. */
-export function permanentUrl(helperOrigin, secret, instanceId) {
+/**
+ * Machine-level permanent link. `helperBase` already contains the public path,
+ * for example https://host/dsh/v1/p.
+ */
+export function permanentUrl(helperBase, secret, instanceId) {
   const safeSecret = assertSecret(secret)
-  const origin = normalizeOrigin(helperOrigin)
+  const base = normalizeBaseUrl(helperBase)
   return instanceId
-    ? `${origin}/p/${safeSecret}/i/${encodeURIComponent(instanceId)}`
-    : `${origin}/p/${safeSecret}/`
+    ? `${base}/${safeSecret}/i/${encodeURIComponent(instanceId)}`
+    : `${base}/${safeSecret}/`
 }
 
 export function assertSecret(secret) {
