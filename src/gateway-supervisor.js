@@ -9,6 +9,8 @@ import { promises as fs, closeSync, openSync, readFileSync } from 'node:fs'
 import { connect } from 'node:net'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { DEFAULT_GATEWAY_LISTEN } from './constants.js'
+import { classifyGatewayFailure } from './gateway-errors.js'
 import { nowIso, sleep } from './util.js'
 
 const GATEWAY_VERSION = '0.1.0'
@@ -24,6 +26,7 @@ export class GatewaySupervisor {
     this.pid = null
     this.startedAt = null
     this.lastError = null
+    this.lastErrorKind = null
     this.restarting = false
   }
 
@@ -39,13 +42,25 @@ export class GatewaySupervisor {
       version: GATEWAY_VERSION,
       startedAt: this.startedAt,
       error: this.lastError,
+      errorKind: this.lastErrorKind,
     }
   }
 
   async ensure() {
     if (this.running && await this.healthy()) return this.status()
     if (await this.adopt(await this.state.loadGatewayState())) return this.status()
-    return this.state.withGatewayLock(() => this.ensureLocked())
+    try {
+      return await this.state.withGatewayLock(() => this.ensureLocked())
+    } catch (error) {
+      if (error?.gatewayKind) throw error
+      if (/timed out waiting for lock/i.test(String(error?.message ?? error))) {
+        throw this.fail(
+          'gateway-lock-timeout',
+          '等待其它 DSH 实例完成网关启动超时。请稍后重试；如果一直失败，检查状态目录下的 locks/gateway.lock。',
+        )
+      }
+      throw this.fail('gateway-spawn-failed', `内置网关启动失败：${String(error?.message ?? error)}`)
+    }
   }
 
   async ensureLocked() {
@@ -72,11 +87,15 @@ export class GatewaySupervisor {
     this.pid = saved.pid ?? null
     this.startedAt = saved.startedAt ?? null
     this.lastError = null
+    this.lastErrorKind = null
     return true
   }
 
+  /** 在持有网关锁时启动子进程，并根据本次新增日志归类失败原因。 */
   async spawnLocked() {
+    const listen = this.listenAddress()
     await rotateLog(this.logPath)
+    const logStart = await fileSize(this.logPath)
     const logFd = openSync(this.logPath, 'a', 0o600)
     let child
     try {
@@ -91,26 +110,61 @@ export class GatewaySupervisor {
           DSH_MOBILE_GATEWAY_VERSION: GATEWAY_VERSION,
         },
       })
+    } catch (error) {
+      throw this.fail(
+        'gateway-process-failed',
+        `无法创建内置网关进程：${String(error?.message ?? error)}`,
+      )
     } finally {
       closeSync(logFd)
     }
     child.unref()
     if (!child.pid) {
-      this.lastError = 'gateway process did not start'
-      throw new Error(this.lastError)
+      throw this.fail(
+        'gateway-process-failed',
+        '内置网关进程没有启动。请检查 DSH 进程的可执行文件是否允许以 Node 模式运行。',
+      )
     }
     const state = await this.waitForState(child.pid)
     if (!state) {
+      const exited = !isProcessAlive(child.pid)
       await stopPid(child.pid)
-      this.lastError = 'gateway did not publish a listening port'
-      throw new Error(this.lastError)
+      const logLines = await this.logSince(logStart)
+      const failure = classifyGatewayFailure({ logLines, listen, exited })
+      throw this.fail(failure.kind, failure.message)
     }
     this.running = true
     this.port = state.port
     this.pid = child.pid
     this.startedAt = state.startedAt ?? nowIso()
     this.lastError = null
+    this.lastErrorKind = null
     return this.status()
+  }
+
+  /** 当前配置里的监听地址；配置尚未加载时退回默认值。 */
+  listenAddress() {
+    const configured = this.state.config?.settings?.gateway?.listen
+    return typeof configured === 'string' && configured ? configured : DEFAULT_GATEWAY_LISTEN
+  }
+
+  /** 读取日志文件中从指定字节位置之后的内容，只用于分析本次启动。 */
+  async logSince(offset = 0) {
+    try {
+      const buffer = await fs.readFile(this.logPath)
+      return buffer.subarray(Math.max(0, offset)).toString('utf8').split('\n').filter(Boolean)
+    } catch {
+      return []
+    }
+  }
+
+  /** 记录失败原因，并返回带原因的 Error，供上层原样放进接入状态。 */
+  fail(kind, message) {
+    this.lastErrorKind = kind
+    this.lastError = message
+    const error = new Error(message)
+    error.gatewayKind = kind
+    return error
   }
 
   async waitForState(pid) {
@@ -169,6 +223,7 @@ export class GatewaySupervisor {
     this.port = null
     this.startedAt = null
     this.lastError = null
+    this.lastErrorKind = null
     await this.state.clearGatewayState()
     return this.status()
   }
@@ -180,6 +235,15 @@ export class GatewaySupervisor {
     } catch {
       return []
     }
+  }
+}
+
+/** 读取文件大小；文件不存在时返回 0。 */
+async function fileSize(path) {
+  try {
+    return (await fs.stat(path)).size
+  } catch {
+    return 0
   }
 }
 

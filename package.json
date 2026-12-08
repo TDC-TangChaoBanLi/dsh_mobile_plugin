@@ -46,6 +46,6 @@
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "check": "node --check index.js && node --check client.js && node --check helper/helper.mjs && node --check gateway/gateway.mjs && node --check src/gateway.js && node --check src/routes.js"
+    "check": "node --check index.js && node --check client.js && node --check helper/helper.mjs && node --check gateway/gateway.mjs && node --check src/gateway.js && node --check src/gateway-errors.js && node --check src/gateway-supervisor.js && node --check src/routes.js"
   }
 }

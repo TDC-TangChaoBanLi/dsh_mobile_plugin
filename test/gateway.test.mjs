@@ -116,6 +116,26 @@ test('does not write Tailscale rules when auth is missing or bypassed', async ()
   }
 })
 
+test('keeps a classified gateway startup failure in the plan', async () => {
+  const ctx = await fixture()
+  try {
+    ctx.supervisor.ensure = async () => {
+      const error = new Error('内置网关无法监听 127.0.0.1:39770：端口已被占用或被系统保留。')
+      error.gatewayKind = 'gateway-port-in-use'
+      throw error
+    }
+    const plan = await ctx.manager.reconcile({
+      helperPort: 39765,
+      instances: [{ id: 'aaa111', startedAt: '2026-01-01T00:00:00Z', dshPort: 3080 }],
+    })
+    const failure = plan.errors.find((error) => error.kind === 'gateway-port-in-use')
+    assert.ok(failure)
+    assert.match(failure.message, /39770/)
+  } finally {
+    await rm(ctx.dir, { recursive: true, force: true })
+  }
+})
+
 test('funnel route uses the funnel command and the same gateway port', async () => {
   const ctx = await fixture()
   try {

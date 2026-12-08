@@ -34,6 +34,9 @@ window.__ModuleLoader__.load({
       gatewayNotReady: '未就绪',
       gatewayNotConfigured: '尚未设置密码',
       gatewayListenHint: '只允许回环地址；默认 127.0.0.1:39770，即 p_gateway。',
+      gatewayErrorTitle: '网关错误',
+      gatewayPortHint: '在下方把监听地址换成一个空闲端口，例如 127.0.0.1:41000；保存后点“重新检测”。Windows 上还要避开 WSL 和 Hyper-V 保留的端口段。',
+      gatewayLog: '网关最近日志',
       routesTitle: '接入方式',
       routesDesc: '每种方式只指向网关的一个端口；页面只生成一套 /dsh/v1 路径。',
       routePrimary: '主入口',
@@ -56,6 +59,7 @@ window.__ModuleLoader__.load({
 
       setupReady: '全部就绪',
       setupRequired: '还需要完成以下步骤',
+      setupOptional: '以下 Tailscale 错误不影响当前 Manual 入口：',
       setupTrustMissing: '当前 DSH 未信任 tailnet 域名，浏览器会被 403 拒绝。可自动写入 profile，或复制下面的命令重启 DSH（只需一次）。',
       autoTrust: '自动写入 trusted-host',
       autoTrustHint: '写入当前 profile 的 connection.trustedHosts；连接会短暂重连，之后每次启动都无需再加 --trusted-host。',
@@ -158,6 +162,16 @@ window.__ModuleLoader__.load({
       'reason.gateway-reload-failed': '网关重启失败',
       'reason.gateway-upstream-error': '网关无法连接 DSH/helper',
       'reason.gateway-disabled': '网关已禁用',
+      'reason.gateway-spawn-failed': '内置网关启动失败',
+      'reason.gateway-port-in-use': '内置网关端口被占用或被系统保留',
+      'reason.gateway-port-permission': '没有权限监听网关端口',
+      'reason.gateway-listen-failed': '网关监听地址不可用',
+      'reason.gateway-module-failed': '网关程序加载失败',
+      'reason.gateway-run-as-node-failed': 'Desktop 无法以 Node 模式启动网关',
+      'reason.gateway-process-failed': '网关进程没有启动',
+      'reason.gateway-process-exited': '网关进程启动后立即退出',
+      'reason.gateway-not-listening': '网关没有在超时内监听端口',
+      'reason.gateway-lock-timeout': '等待网关启动锁超时',
 
       'reason.trusted-host-missing': 'DSH 缺少 --trusted-host',
       'reason.trust-unknown': '无法确认 DSH 的可信域名配置',
@@ -197,6 +211,9 @@ window.__ModuleLoader__.load({
       gatewayNotReady: 'Not ready',
       gatewayNotConfigured: 'Password not set',
       gatewayListenHint: 'Loopback only, for example 127.0.0.1:39770',
+      gatewayErrorTitle: 'Gateway error',
+      gatewayPortHint: 'Change the listen address below to a free port, such as 127.0.0.1:41000, then save and press Check again. On Windows, avoid port ranges reserved by WSL and Hyper-V.',
+      gatewayLog: 'Recent gateway log',
       routesTitle: 'Access routes',
       routesDesc: 'Every route points at one gateway port; the public path is always /dsh/v1.',
       routePrimary: 'Primary',
@@ -214,6 +231,7 @@ window.__ModuleLoader__.load({
 
       setupReady: 'Everything is ready',
       setupRequired: 'A few steps remain',
+      setupOptional: 'The following Tailscale errors do not affect the current Manual entry:',
       setupTrustMissing: 'This DSH process does not trust the tailnet hostname, so browsers receive 403. Write the profile setting automatically, or restart DSH once with the command below.',
       autoTrust: 'Write trusted-host automatically',
       autoTrustHint: 'Adds the hostname to this profile’s connection.trustedHosts. The connection reconnects briefly; later starts need no --trusted-host.',
@@ -316,6 +334,16 @@ window.__ModuleLoader__.load({
       'reason.gateway-reload-failed': 'Gateway restart failed',
       'reason.gateway-upstream-error': 'Gateway cannot reach DSH/helper',
       'reason.gateway-disabled': 'Gateway is disabled',
+      'reason.gateway-spawn-failed': 'Built-in gateway failed to start',
+      'reason.gateway-port-in-use': 'Gateway port is in use or reserved',
+      'reason.gateway-port-permission': 'No permission to listen on the gateway port',
+      'reason.gateway-listen-failed': 'Gateway listen address is unavailable',
+      'reason.gateway-module-failed': 'Gateway program failed to load',
+      'reason.gateway-run-as-node-failed': 'Desktop cannot run the gateway as Node',
+      'reason.gateway-process-failed': 'Gateway process did not start',
+      'reason.gateway-process-exited': 'Gateway process exited immediately',
+      'reason.gateway-not-listening': 'Gateway did not listen before the timeout',
+      'reason.gateway-lock-timeout': 'Timed out waiting for the gateway start lock',
 
       'reason.trusted-host-missing': 'DSH is missing --trusted-host',
       'reason.trust-unknown': 'Cannot confirm DSH trusted-host configuration',
@@ -657,16 +685,30 @@ window.__ModuleLoader__.load({
     function SetupCard({ state, busy, act, t }) {
       const setup = state.setup || {};
       const reasons = Array.isArray(setup.reasons) ? setup.reasons : [];
+      const details = setup.details && typeof setup.details === 'object' ? setup.details : {};
+      const optional = Array.isArray(setup.optional) ? setup.optional : [];
+      const optionalDetails = setup.optionalDetails && typeof setup.optionalDetails === 'object' ? setup.optionalDetails : {};
       const ready = !setup.required && reasons.length === 0;
+      const portIssue = reasons.some((reason) => (
+        reason === 'gateway-port-in-use'
+        || reason === 'gateway-port-permission'
+        || reason === 'gateway-listen-failed'
+      ));
+      const reasonItem = (reason, source) => h('li', { key: reason },
+        h('div', null, t(`reason.${reason}`) || reason),
+        source[reason] ? h('div', { className: 'dshmr-hint', style: { marginTop: 2 } }, source[reason]) : null);
       return h(Card, { title: t('setupTitle') },
         ready
           ? h('div', { className: 'dshmr-ok' }, t('setupReady'))
           : h('div', null,
             h('div', { className: 'dshmr-alert' }, t('setupRequired')),
             h('ul', { style: { margin: '8px 0 0', paddingLeft: 20 } },
-              reasons.map((reason) => h('li', { key: reason }, t(`reason.${reason}`) || reason))),
+              reasons.map((reason) => reasonItem(reason, details))),
             reasons.includes('helper-not-running') || reasons.includes('helper-unreachable')
               ? h('p', { className: 'dshmr-hint', style: { marginTop: 8 } }, t('setupHelperHint'))
+              : null,
+            portIssue
+              ? h('p', { className: 'dshmr-hint', style: { marginTop: 8 } }, t('gatewayPortHint'))
               : null,
             setup.reasons?.includes('trusted-host-missing')
               ? h('p', { className: 'dshmr-hint', style: { marginTop: 8 } }, t('setupTrustMissing'))
@@ -690,6 +732,12 @@ window.__ModuleLoader__.load({
               h('div', { className: 'dshmr-link-label', style: { marginTop: 10 } }, t('setupCommand')),
               h('pre', { className: 'dshmr-code' }, setup.launchCommand),
               h('div', { className: 'dshmr-actions' }, h(CopyButton, { text: setup.launchCommand, t }))) : null),
+        optional.length
+          ? h('div', { style: { marginTop: 8 } },
+            h('div', { className: 'dshmr-hint' }, t('setupOptional')),
+            h('ul', { style: { margin: '4px 0 0', paddingLeft: 20 } },
+              optional.map((reason) => reasonItem(reason, optionalDetails))))
+          : null,
         h('div', { className: 'dshmr-actions' },
           h(Button, { onClick: () => act('refresh'), disabled: Boolean(busy) }, busy ? t('busy') : t('setupRetry')),
           h(Button, { onClick: () => act('install-serve'), disabled: Boolean(busy) }, t('setupServe'))));
@@ -697,6 +745,7 @@ window.__ModuleLoader__.load({
 
     function GatewayCard({ state, busy, act, t }) {
       const gateway = state.gateway || {};
+      const supervisor = gateway.supervisor || {};
       const [user, setUser] = useState(gateway.user || 'dsh');
       const [password, setPassword] = useState('');
       const [listen, setListen] = useState(gateway.listen || '127.0.0.1:39770');
@@ -705,13 +754,19 @@ window.__ModuleLoader__.load({
         setListen(gateway.listen || '127.0.0.1:39770');
       }, [gateway.user, gateway.listen]);
       const save = () => act('save-gateway', { user, password, listen });
+      const gatewayError = supervisor.error || gateway.error;
+      const logTail = Array.isArray(supervisor.logTail) ? supervisor.logTail : [];
       return h(Card, { title: t('gatewayTitle'), description: t('gatewayDesc') },
         h(Row, { label: t('gatewayStatus') },
           h(Badge, { tone: gateway.ok ? 'ok' : gateway.authConfigured ? 'warn' : 'bad' },
             gateway.ok ? t('gatewayReady') : gateway.authConfigured ? t('gatewayNotReady') : t('gatewayNotConfigured'))),
         h(Row, { label: t('gatewayListen') }, h('span', { className: 'dshmr-mono' }, gateway.listen || '—')),
         h(Row, { label: t('gatewayConfig') }, h('span', { className: 'dshmr-mono' }, gateway.configPath || '—')),
-        gateway.error ? h('div', { className: 'dshmr-alert', style: { marginTop: 8 } }, gateway.error) : null,
+        gatewayError
+          ? h('div', { className: 'dshmr-alert', style: { marginTop: 8 } },
+            h('div', null, t('gatewayErrorTitle')),
+            h('div', { className: 'dshmr-hint', style: { marginTop: 4 } }, gatewayError))
+          : null,
         h('div', { className: 'dshmr-link-row', style: { marginTop: 10 } },
           h('input', {
             className: 'dshmr-input',
@@ -735,6 +790,11 @@ window.__ModuleLoader__.load({
             placeholder: t('gatewayPassword'),
           })),
         h('p', { className: 'dshmr-hint', style: { marginTop: 6 } }, t('gatewayPasswordHint')),
+        !gateway.ok && logTail.length
+          ? h('div', null,
+            h('div', { className: 'dshmr-link-label', style: { marginTop: 10 } }, t('gatewayLog')),
+            h('pre', { className: 'dshmr-code', style: { maxHeight: 180, overflowY: 'auto' } }, logTail.join('\n')))
+          : null,
         h('div', { className: 'dshmr-actions' },
           h(Button, { variant: 'primary', onClick: save, disabled: Boolean(busy) }, t('gatewaySave')),
           h(Button, { onClick: () => act('probe-gateway'), disabled: Boolean(busy) }, t('gatewayProbe'))));

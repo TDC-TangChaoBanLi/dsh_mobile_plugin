@@ -96,6 +96,8 @@ test('host plugin boots, registers routes, and reports degraded state', async ()
       assert.equal(payload.state.instances.length, 1)
       assert.equal(payload.state.setup.required, true)
       assert.equal(payload.state.setup.reasons.includes('helper-not-running'), true)
+      assert.equal(typeof payload.state.setup.details['helper-not-running'], 'string')
+      assert.match(payload.state.setup.details['helper-not-running'], /helper\.log/)
       assert.equal(payload.state.helper.healthy, false)
       assert.equal(payload.state.environment.tailscale.installed, false)
       const record = payload.state.instances[0]

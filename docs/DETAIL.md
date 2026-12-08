@@ -297,7 +297,7 @@ $ts = 'C:\Program Files\Tailscale\tailscale.exe'
 & $ts serve --bg --https=443 http://127.0.0.1:39770
 ```
 
-使用 Funnel 时把 `serve` 换成 `funnel --bg --yes`，端口只能是 443、8443 或 10000。手机的入口地址填 Windows 节点的 tailnet 主机名；插件里添加一条 Manual 接入方式，名称任意，公网地址填同一个 Windows 公网地址（例如 `https://<Windows 节点域名>:39761`）。已添加的 Manual 入口可以直接点“编辑”修改名称或地址，不需要删除重建。
+使用 Funnel 时把 `serve` 换成 `funnel --bg --yes`，端口只能是 443、8443 或 10000。手机的入口地址填 Windows 节点的 tailnet 主机名；插件里添加一条 Manual 接入方式，名称任意，公网地址填同一个 Windows 公网地址（例如 `https://<Windows 节点域名>:39761`）。已添加的 Manual 入口可以直接点“编辑”修改名称或地址，不需要删除重建。插件默认的“Tailscale 内网”和“Tailscale Funnel”在 WSL 里看不到 Windows 的 Tailscale，会显示 `tailscale-missing`；使用 Manual 时可以禁用这两条内置接入方式。Manual 作为主入口时，Tailscale 专属错误不会阻塞“接入状态”。
 
 ## 网关与公网入口
 
@@ -315,6 +315,20 @@ https://<入口>/dsh/v2/        -> DSH 实例 2
 2. 填写监听地址、用户名和密码。网关由插件自动启动，不需要安装 Caddy 或其他反向代理。
 3. 点“保存”。插件用 scrypt 生成密码哈希，写 `gateway.json`，启动或重启网关进程，并探测 `/__dsh_gateway/healthz` 是否返回 401。
 4. 网关未运行或密码未设置时，公共入口默认禁用；日志在 `gateway.log`。
+
+### 启动失败提示
+
+网关进程退出后，插件会读取本次启动新增的日志，把失败原因分类后显示在“接入状态”和“内置网关”卡片里，并附带最近 40 行 `gateway.log`。常见原因：
+
+- `gateway-port-in-use`：监听端口被占用或被系统保留；提示里会带实际地址，换一个空闲端口即可。
+- `gateway-port-permission`：没有权限监听；换端口，或检查系统保留的端口段。
+- `gateway-listen-failed`：监听地址不可用；只允许回环地址。
+- `gateway-process-exited`：进程启动后立即退出；日志为空时优先检查 Electron 的 `ELECTRON_RUN_AS_NODE`。
+- `gateway-not-listening`：进程在 8 秒内没有监听端口。
+- `gateway-lock-timeout`：等待其它 DSH 实例完成网关启动超时。
+- `gateway-module-failed`：网关程序加载失败，通常需要重新安装插件。
+
+Windows 启用 WSL 镜像网络时，WSL 的临时端口段会被 Windows 保留；默认 `39770` 如果落在其中，绑定会得到 `EADDRINUSE`，但看不到监听进程。换一个区间外的端口（例如 `127.0.0.1:41000`）即可。网关是独立进程，插件更新后不会自动替换旧版本，必要时结束旧网关或改一次监听端口再改回来。
 
 ### Tailscale
 

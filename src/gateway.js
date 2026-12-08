@@ -19,7 +19,7 @@ import {
   normalizePublicOrigin,
   routeOrigin,
 } from './routes.js'
-import { nowIso, writeJsonAtomic } from './util.js'
+import { nowIso, redactSecrets, writeJsonAtomic } from './util.js'
 
 export class GatewayManager {
   constructor(options) {
@@ -96,7 +96,7 @@ export class GatewayManager {
       }
     } catch (error) {
       result.errorKind = 'gateway-not-running'
-      result.error = String(error?.message ?? error)
+      result.error = `无法连接 ${gateway.listen}：内置网关没有运行或没有监听这个地址。`
     }
     return result
   }
@@ -137,7 +137,10 @@ export class GatewayManager {
         try {
           await this.supervisor.ensure()
         } catch (error) {
-          errors.push({ kind: 'gateway-spawn-failed', message: String(error?.message ?? error) })
+          errors.push({
+            kind: error?.gatewayKind ?? 'gateway-spawn-failed',
+            message: String(error?.message ?? error),
+          })
         }
         probe = await this.probe(gateway)
       } else {
@@ -389,7 +392,11 @@ export class GatewayManager {
     await this.state.reloadConfig()
     const gateway = normalizeGateway(this.state.config?.settings?.gateway)
     const probe = await this.probe(gateway)
-    const supervisor = await this.supervisor.status().catch(() => null)
+    const supervisorStatus = await this.supervisor.status().catch(() => null)
+    const logTail = supervisorStatus && typeof this.supervisor.logTail === 'function'
+      ? (await this.supervisor.logTail(40).catch(() => [])).map((line) => redactSecrets(line))
+      : []
+    const supervisor = supervisorStatus ? { ...supervisorStatus, logTail } : null
     return {
       gateway: { ...probe, configPath: this.configPath, supervisor },
       routes: this.state.config?.settings?.routes ?? [],

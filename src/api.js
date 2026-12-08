@@ -14,6 +14,24 @@ const STATE_PATH = '/dsh-mobile/api/state'
 const ACTION_PATH = '/dsh-mobile/api/action'
 const MAX_BODY = 64 * 1024
 
+/** 这些错误只影响 Tailscale 接入方式，不影响已经可用的 Manual 入口。 */
+const OPTIONAL_TAILSCALE_ERRORS = new Set([
+  'tailscale-missing',
+  'container-without-tailscale',
+  'tailscale-not-running',
+  'tailscale-login-required',
+  'tailscale-permission',
+  'tailscale-https-disabled',
+  'tailscale-offline',
+  'tailnet-dns-missing',
+  'funnel-not-enabled',
+  'funnel-port-not-allowed',
+  'funnel-approval-required',
+  'serve-unavailable',
+  'serve-port-in-use',
+  'tailscale-command-failed',
+])
+
 export class PluginApi {
   constructor(deps) {
     this.ctx = deps.ctx
@@ -403,17 +421,65 @@ export class PluginApi {
     })
 
     const setupReasons = []
-    if (!helperStatus.running) setupReasons.push('helper-not-running')
-    else if (!helperHealthy) setupReasons.push('helper-unreachable')
-    if (!gatewaySnapshot.gateway?.authConfigured) setupReasons.push('gateway-auth-missing')
-    else if (!gatewaySnapshot.gateway?.running) setupReasons.push('gateway-not-running')
-    else if (gatewaySnapshot.gateway?.errorKind === 'gateway-auth-bypass') setupReasons.push('gateway-auth-bypass')
-    if (plan?.available === false && gatewaySnapshot.gateway?.errorKind) setupReasons.push(gatewaySnapshot.gateway.errorKind)
-    for (const error of plan?.errors ?? []) {
-      if (error?.kind) setupReasons.push(error.kind)
+    const setupDetails = {}
+    const optionalReasons = []
+    const optionalDetails = {}
+    const noteReason = (kind, message) => {
+      if (!kind) return
+      setupReasons.push(kind)
+      if (message && !setupDetails[kind]) setupDetails[kind] = String(message)
     }
-    if (host && trust === false) setupReasons.push('trusted-host-missing')
-    if (host && trust === null) setupReasons.push('trust-unknown')
+    const noteOptional = (kind, message) => {
+      if (!kind) return
+      optionalReasons.push(kind)
+      if (message && !optionalDetails[kind]) optionalDetails[kind] = String(message)
+    }
+    const externalPrimary = primaryRoute?.kind === 'external'
+    if (!helperStatus.running) {
+      noteReason('helper-not-running', 'helper 没有运行。请在下方“Helper 守护进程”卡片点“重启”；仍失败时查看 helper.log。')
+    } else if (!helperHealthy) {
+      noteReason('helper-unreachable', `helper 在 127.0.0.1:${helperStatus.port ?? '未知端口'} 没有响应。请点“重启”，或查看 helper.log。`)
+    }
+    if (gatewaySnapshot.gateway?.errorKind === 'snapshot-failed') {
+      noteReason('gateway-config-invalid', `无法读取内置网关状态：${gatewaySnapshot.gateway.error ?? '未知错误'}`)
+    } else if (!gatewaySnapshot.gateway?.enabled) {
+      noteReason('gateway-disabled', '内置网关已禁用，公网入口不会工作。')
+    } else if (!gatewaySnapshot.gateway?.authConfigured) {
+      noteReason('gateway-auth-missing', '内置网关还没有设置访问密码，公网入口不会放行。请在“内置网关”卡片设置密码并保存。')
+    } else if (!gatewaySnapshot.gateway?.running) {
+      const supervisor = gatewaySnapshot.gateway?.supervisor
+      if (supervisor?.errorKind && supervisor.errorKind !== 'gateway-not-running') {
+        noteReason(supervisor.errorKind, supervisor.error)
+      } else {
+        noteReason(gatewaySnapshot.gateway?.errorKind ?? 'gateway-not-running', gatewaySnapshot.gateway?.error)
+      }
+    } else if (gatewaySnapshot.gateway?.errorKind === 'gateway-auth-bypass') {
+      noteReason('gateway-auth-bypass', gatewaySnapshot.gateway?.error)
+    }
+    for (const error of plan?.errors ?? []) {
+      if (!error?.kind) continue
+      if (externalPrimary && OPTIONAL_TAILSCALE_ERRORS.has(error.kind)) {
+        noteOptional(error.kind, error.message)
+        continue
+      }
+      noteReason(error.kind, error.message)
+    }
+    // 有具体的网关启动原因时，不再重复显示笼统的“未运行”。
+    const specificGatewayReason = Object.keys(setupDetails).find((kind) => (
+      kind.startsWith('gateway-') && kind !== 'gateway-not-running'
+    ))
+    if (specificGatewayReason) {
+      delete setupDetails['gateway-not-running']
+      for (let index = setupReasons.length - 1; index >= 0; index -= 1) {
+        if (setupReasons[index] === 'gateway-not-running') setupReasons.splice(index, 1)
+      }
+    }
+    if (host && trust === false) {
+      noteReason('trusted-host-missing', `DSH 还没有信任 ${host}，浏览器会收到 403。可点“自动写入 trusted-host”，或按下面的命令重启 DSH。`)
+    }
+    if (host && trust === null) {
+      noteReason('trust-unknown', `无法确认 DSH 是否信任 ${host}。请检查 profile 里的 connection.trustedHosts。`)
+    }
     const launchCommand = host && trust === false
       ? buildLaunchCommand({ profile: this.instance.profile, argv: process.argv, host })
       : null
@@ -498,6 +564,9 @@ export class PluginApi {
       setup: {
         required: setupReasons.length > 0,
         reasons: [...new Set(setupReasons)],
+        details: setupDetails,
+        optional: [...new Set(optionalReasons)],
+        optionalDetails,
         trust,
         canAutoTrust: Boolean(this.ctx.get?.('configEditor')),
         trustPatch: host && trust === false ? trustPatchSnippet(host) : null,
