@@ -47,6 +47,8 @@ window.__ModuleLoader__.load({
       routeOriginPlaceholder: 'https://dsh.example.com',
       routeAdd: '添加',
       routeRemove: '删除',
+      routeEdit: '编辑',
+      routeManualHint: 'Tailscale 在 Windows 宿主机时，类型选 Manual，公网地址填 Windows Serve/Funnel 的地址，例如 https://host.ts.net:39761；本地目标固定为内置网关。',
       routePort: 'HTTPS 端口',
       routePortHint: 'Tailscale Funnel 只能使用 443、8443 或 10000，默认 8443；Serve 可以使用任意未被占用的 HTTPS 端口。',
       routeExternalHint: '名称只用于页面显示；公网地址必须与外部隧道实际使用的 HTTPS 地址完全一致。本地目标固定为内置网关：',
@@ -774,6 +776,28 @@ window.__ModuleLoader__.load({
       const [provider, setProvider] = useState('cloudflare-tunnel');
       const [label, setLabel] = useState('');
       const [origin, setOrigin] = useState('');
+      const [editingId, setEditingId] = useState(null);
+      const [editLabel, setEditLabel] = useState('');
+      const [editOrigin, setEditOrigin] = useState('');
+      const startEdit = (route) => {
+        setEditingId(route.id);
+        setEditLabel(route.label || '');
+        setEditOrigin(route.origin || '');
+      };
+      const cancelEdit = () => setEditingId(null);
+      const saveEdit = (route) => {
+        act('save-route', {
+          route: {
+            id: route.id,
+            kind: 'external',
+            provider: route.provider,
+            label: editLabel.trim() || route.label,
+            enabled: route.enabled,
+            publicOrigin: editOrigin.trim(),
+          },
+        });
+        setEditingId(null);
+      };
       const add = () => {
         const id = `public-${Date.now().toString(36)}`;
         act('save-route', {
@@ -793,9 +817,26 @@ window.__ModuleLoader__.load({
             h('div', { className: 'dshmr-link-label' }, `${route.label} · ${route.provider}`),
             route.primary ? h(Badge, { tone: 'ok' }, t('routePrimary')) : null,
             h(Badge, { tone: route.enabled ? 'ok' : 'warn' }, route.enabled ? t('routeEnable') : t('routeDisable'))),
-          h('div', { className: 'dshmr-hint' }, route.origin || t('routeNoOrigin')),
+          editingId === route.id
+            ? h('div', null,
+              h('div', { className: 'dshmr-link-row', style: { marginTop: 6 } },
+                h('input', {
+                  className: 'dshmr-input',
+                  value: editLabel,
+                  onChange: (event) => setEditLabel(event.target.value),
+                  placeholder: t('routeLabel'),
+                }),
+                h('input', {
+                  className: 'dshmr-input',
+                  value: editOrigin,
+                  onChange: (event) => setEditOrigin(event.target.value),
+                  placeholder: t('routeOriginPlaceholder'),
+                }),
+                h(Button, { onClick: () => saveEdit(route), disabled: Boolean(busy) || !editOrigin.trim() }, t('save')),
+                h(Button, { onClick: cancelEdit }, t('cancel'))))
+            : h('div', { className: 'dshmr-hint' }, route.origin || t('routeNoOrigin')),
           route.kind === 'tailscale' ? h(TailscalePortRow, { route, busy, act, t }) : null,
-          route.kind === 'external'
+          route.kind === 'external' && editingId !== route.id
             ? h('p', { className: 'dshmr-hint', style: { marginTop: 4 } },
               `${t('routeExternalHint')} ${state.gateway?.listen || '127.0.0.1:39770'}`)
             : null,
@@ -814,6 +855,10 @@ window.__ModuleLoader__.load({
               onClick: () => act('set-primary-route', { id: route.id }),
               disabled: Boolean(busy),
             }, t('routeSetPrimary')) : null,
+            route.kind === 'external' && editingId !== route.id ? h(Button, {
+              onClick: () => startEdit(route),
+              disabled: Boolean(busy),
+            }, t('routeEdit')) : null,
             route.kind === 'external' ? h(Button, {
               variant: 'danger',
               onClick: () => act('delete-route', { id: route.id }),
@@ -844,7 +889,8 @@ window.__ModuleLoader__.load({
               onChange: (event) => setOrigin(event.target.value),
               placeholder: t('routeOriginPlaceholder'),
             }),
-            h(Button, { variant: 'primary', onClick: add, disabled: Boolean(busy) || !origin.trim() }, t('routeAdd')))));
+            h(Button, { variant: 'primary', onClick: add, disabled: Boolean(busy) || !origin.trim() }, t('routeAdd')))),
+        h('p', { className: 'dshmr-hint', style: { marginTop: 6 } }, t('routeManualHint')));
     }
 
     function EnvironmentCard({ state, busy, act, t }) {

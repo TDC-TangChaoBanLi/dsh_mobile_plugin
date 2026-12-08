@@ -297,7 +297,7 @@ $ts = 'C:\Program Files\Tailscale\tailscale.exe'
 & $ts serve --bg --https=443 http://127.0.0.1:39770
 ```
 
-使用 Funnel 时把 `serve` 换成 `funnel --bg --yes`，端口只能是 443、8443 或 10000。手机的入口地址填 Windows 节点的 tailnet 主机名；插件里的接入方式使用外部入口，填写同一个公网地址。
+使用 Funnel 时把 `serve` 换成 `funnel --bg --yes`，端口只能是 443、8443 或 10000。手机的入口地址填 Windows 节点的 tailnet 主机名；插件里添加一条 Manual 接入方式，名称任意，公网地址填同一个 Windows 公网地址（例如 `https://<Windows 节点域名>:39761`）。已添加的 Manual 入口可以直接点“编辑”修改名称或地址，不需要删除重建。
 
 ## 网关与公网入口
 
