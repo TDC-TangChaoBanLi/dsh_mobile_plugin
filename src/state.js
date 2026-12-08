@@ -6,7 +6,7 @@
 import { promises as fs } from 'node:fs'
 import { hostname, homedir } from 'node:os'
 import { join } from 'node:path'
-import { normalizeManual } from './manual.js'
+import { DEFAULT_HELPER_HTTP_PORT } from './constants.js'
 import { defaultGateway, defaultRoutes, normalizeGateway, normalizeRoutes } from './routes.js'
 import {
   appendJsonLine,
@@ -39,20 +39,16 @@ export function defaultConfig({ label = hostname() } = {}) {
     instanceNames: {},
     instanceOrder: [],
     ports: {
-      helperHttp: 39765,
-      helperHttps: null,
+      helperHttp: DEFAULT_HELPER_HTTP_PORT,
       instances: {},
     },
     settings: {
       autoStartHelper: true,
       heartbeatMs: 10000,
-      preferredHelperHttpsPorts: [443, 8443, 10000],
       tailscaleBin: null,
-      manual: normalizeManual(null),
       gateway: defaultGateway(),
       routes: defaultRoutes(),
       instancePaths: {},
-      helperBasePath: '/dsh/v1/p',
     },
   }
 }
@@ -309,7 +305,8 @@ export class StateStore {
 function normalizeConfig(value, base) {
   if (!value || typeof value !== 'object') return base
   const ports = value.ports && typeof value.ports === 'object' ? value.ports : {}
-  const settings = value.settings && typeof value.settings === 'object' ? value.settings : {}
+  const settings = value.settings && typeof value.settings === 'object' ? { ...value.settings } : {}
+  for (const key of ['helperBasePath', 'manual', 'preferredHelperHttpsPorts']) delete settings[key]
   return {
     ...base,
     ...value,
@@ -322,24 +319,18 @@ function normalizeConfig(value, base) {
     instanceOrder: Array.isArray(value.instanceOrder) ? value.instanceOrder.filter((id) => typeof id === 'string') : [],
     ports: {
       helperHttp: Number.isInteger(ports.helperHttp) ? ports.helperHttp : base.ports.helperHttp,
-      helperHttps: Number.isInteger(ports.helperHttps) ? ports.helperHttps : null,
       instances: ports.instances && typeof ports.instances === 'object' ? ports.instances : {},
     },
     settings: {
       ...base.settings,
       ...settings,
-      preferredHelperHttpsPorts: Array.isArray(settings.preferredHelperHttpsPorts) && settings.preferredHelperHttpsPorts.length
-        ? settings.preferredHelperHttpsPorts.filter(Number.isInteger)
-        : base.settings.preferredHelperHttpsPorts,
-      manual: normalizeManual(settings.manual),
       gateway: normalizeGateway(settings.gateway),
-      routes: normalizeRoutes(settings.routes, normalizeManual(settings.manual)),
+      routes: normalizeRoutes(settings.routes),
       instancePaths: settings.instancePaths && typeof settings.instancePaths === 'object'
         ? Object.fromEntries(Object.entries(settings.instancePaths).filter(([id, path]) => (
           /^[a-f0-9]{6,64}$/i.test(id) && /^v[1-9][0-9]{0,2}$/.test(String(path))
         )))
         : {},
-      helperBasePath: String(settings.helperBasePath ?? '/dsh/v1/p'),
     },
   }
 }

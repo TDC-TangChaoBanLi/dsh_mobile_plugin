@@ -42,7 +42,6 @@ export class GatewayManager {
       v: 1,
       listen: normalized.listen,
       enabled: normalized.enabled,
-      helperBasePath: this.state.config?.settings?.helperBasePath ?? '/dsh/v1/p',
       auth: normalized.auth,
       targets,
       updatedAt: nowIso(),
@@ -155,17 +154,6 @@ export class GatewayManager {
       const mappings = status.mappings ?? []
       if (!status.ok) warnings.push(`tailscale status unavailable: ${status.errorKind ?? 'unknown'}`)
 
-      // 迁移旧版：旧记录是 helper/instance 的根路径规则，先安全删除。
-      for (let index = owned.length - 1; index >= 0; index -= 1) {
-        const entry = owned[index]
-        if (entry.kind === 'gateway') continue
-        const current = mappings.find((mapping) => mapping.port === entry.httpsPort && mapping.mount === '/')
-        if (current && current.targetPort === entry.targetPort) {
-          await this.env.removeServe(entry.httpsPort)
-        }
-        owned.splice(index, 1)
-      }
-
       const gatewayPort = Number(gateway.listen.split(':').pop())
       const routePlans = []
       const usedPorts = new Map()
@@ -245,8 +233,30 @@ export class GatewayManager {
   async ensureRouteRule({ route, gatewayPort, owned, mappings, status }) {
     const mode = route.provider === 'tailscale-funnel' ? 'funnel' : 'serve'
     const port = route.httpsPort
+    const ownerIndex = owned.findIndex((entry) => entry.kind === 'gateway' && entry.key === route.id)
+    const owner = ownerIndex >= 0 ? owned[ownerIndex] : null
+    // 用户改了端口或 Serve/Funnel 模式时，先删除本插件在该旧端口上的规则，
+    // 否则旧规则会留在 Tailscale 里并继续指向网关。
+    if (owner && (owner.httpsPort !== port || owner.mode !== mode)) {
+      if (!status.ok) {
+        return { ok: false, errorKind: status.errorKind ?? 'serve-unavailable', error: status.error }
+      }
+      const oldMapping = mappings.find((mapping) => mapping.port === owner.httpsPort && mapping.mount === '/')
+      if (oldMapping && oldMapping.targetPort === owner.targetPort) {
+        const removed = owner.mode === 'funnel'
+          ? await this.env.removeFunnel(owner.httpsPort)
+          : await this.env.removeServe(owner.httpsPort)
+        if (!removed.ok) {
+          return {
+            ok: false,
+            errorKind: removed.errorKind ?? 'serve-remove-failed',
+            error: removed.error,
+          }
+        }
+      }
+      owned.splice(ownerIndex, 1)
+    }
     const existing = mappings.find((mapping) => mapping.port === port && mapping.mount === '/')
-    const owner = owned.find((entry) => entry.kind === 'gateway' && entry.key === route.id)
     const targetMatches = existing && existing.targetPort === gatewayPort
     const modeMatches = existing && existing.funnel === (mode === 'funnel')
 
@@ -353,11 +363,7 @@ export class GatewayManager {
       const mappings = status.mappings ?? []
       const removed = []
       const skipped = []
-      for (const entry of serveState.owned ?? []) {
-        if (entry.kind !== 'gateway') {
-          skipped.push({ ...entry, reason: 'not-gateway' })
-          continue
-        }
+      for (const entry of (serveState.owned ?? []).filter((item) => item.kind === 'gateway')) {
         const current = mappings.find((mapping) => mapping.port === entry.httpsPort && mapping.mount === '/')
         if (!current) {
           skipped.push({ ...entry, reason: 'not-present' })
@@ -389,7 +395,6 @@ export class GatewayManager {
       routes: this.state.config?.settings?.routes ?? [],
       instancePaths: this.state.config?.settings?.instancePaths ?? {},
       primaryRouteId: this.state.config?.settings?.primaryRouteId ?? null,
-      helperBasePath: this.state.config?.settings?.helperBasePath ?? '/dsh/v1/p',
     }
   }
 }

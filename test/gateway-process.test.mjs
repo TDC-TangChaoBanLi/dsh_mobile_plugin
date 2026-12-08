@@ -40,7 +40,6 @@ async function setup() {
   await writeFile(join(dir, 'gateway.json'), JSON.stringify({
     v: 1,
     listen: `127.0.0.1:${port}`,
-    helperBasePath: '/dsh/v1/p',
     auth: { user: 'dsh', ...auth },
     targets: { helper: helper.port, instances: { v1: instance.port } },
   }))
@@ -75,10 +74,10 @@ test('requires Basic Auth and routes paths to the right loopback service', async
     assert.equal(instance.path, '/api/session?x=1')
     assert.equal(instance.auth, null)
 
-    const helper = await (await fetch(`${base}/dsh/v1/p/healthz`, {
+    const helper = await (await fetch(`${base}/dsh/p/healthz`, {
       headers: { authorization: AUTH, 'x-dsh-mobile-secret': 'machine-secret' },
     })).text()
-    assert.equal(helper, 'helper:/dsh/v1/p/healthz:machine-secret')
+    assert.equal(helper, 'helper:/dsh/p/healthz:machine-secret')
 
     const redirect = await fetch(`${base}/dsh/v1`, { headers: { authorization: AUTH }, redirect: 'manual' })
     assert.equal(redirect.status, 308)
@@ -112,7 +111,6 @@ test('proxies WebSocket upgrades through the gateway', async () => {
   await writeFile(join(dir, 'gateway.json'), JSON.stringify({
     v: 1,
     listen: `127.0.0.1:${port}`,
-    helperBasePath: '/dsh/v1/p',
     auth: { user: 'dsh', ...auth },
     targets: { helper: null, instances: { v1: upstreamServer.address().port } },
   }))

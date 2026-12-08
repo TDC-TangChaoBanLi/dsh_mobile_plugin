@@ -45,11 +45,13 @@ Windows 上先按普通用户运行；如果页面报 `tailscale-permission`，�
 DSH 每次启动都会生成新的进程 token。插件不会把 token 固定下来：
 
 - 直达链接包含当前 token，形如 `https://<入口>/dsh/v1/?token=<token>`，DSH 重启后失效。
-- 永久入口形如 `https://<入口>/dsh/v1/p/<配对密钥>/`，本身不包含 DSH token。
+- 永久入口形如 `https://<入口>/dsh/p/<配对密钥>/`，本身不包含 DSH token。
 - helper 收到永久入口请求时，读取 `instances/<id>.json` 中最新的 token URL，再返回 302。
 - 插件按 `settings.heartbeatMs`（默认 10 秒）刷新实例记录，因此 DSH 重启后永久入口会在下一次心跳后恢复。
 
 永久入口里固定的是每台机器的配对密钥，不是 DSH token。它相当于一把 bearer 凭据，应当按密码对待；泄露后在页面轮换密钥即可让所有旧链接失效。
+
+端口和地址的固定名称见总仓库 [端口与地址名称](https://github.com/TDC-TangChaoBanLi/dsh_mobile_web/blob/main/docs/ports-and-urls.md)。Tailscale Funnel 只允许 443、8443、10000 三个端口，插件默认使用 8443，另外两个可以留给其他服务。
 
 完整的原理、单端口路径、内置网关、Windows/Linux/容器/WSL 教程和手机连接说明见 [docs/DETAIL.md](docs/DETAIL.md) 与总仓库 [公网接入](https://github.com/TDC-TangChaoBanLi/dsh_mobile_web/blob/main/docs/public-access.md)。总仓库文档：
 

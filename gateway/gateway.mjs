@@ -12,6 +12,7 @@ import { createServer as createHttpServer, request as createHttpRequest } from '
 import { connect } from 'node:net'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { DEFAULT_GATEWAY_LISTEN, HELPER_BASE_PATH } from '../src/constants.js'
 import { verifyPassword } from '../src/password.js'
 
 const VERSION = process.env.DSH_MOBILE_GATEWAY_VERSION || '0.1.0'
@@ -56,12 +57,12 @@ function listen(server, port, host) {
 
 function splitListen(value) {
   const match = String(value ?? '').match(/^(127\.0\.0\.1|\[::1\]):(\d{1,5})$/)
-  if (!match) return { host: '127.0.0.1', port: 39770 }
+  if (!match) return { host: '127.0.0.1', port: Number(DEFAULT_GATEWAY_LISTEN.split(':').pop()) }
   return { host: match[1], port: Number(match[2]) }
 }
 
 function routeTarget(config, pathname) {
-  const helperBase = String(config?.helperBasePath ?? '/dsh/v1/p').replace(/\/+$/, '') || '/dsh/v1/p'
+  const helperBase = HELPER_BASE_PATH
   if (pathname === helperBase) return { redirect: `${helperBase}/` }
   if (pathname.startsWith(`${helperBase}/`)) {
     return { kind: 'helper', port: Number(config?.targets?.helper) }

@@ -87,7 +87,7 @@ test('reconciles one Tailscale gateway rule and writes targets', async () => {
     assert.equal(plan.available, true)
     assert.deepEqual(plan.paths, { aaa111: 'v1', bbb222: 'v2' })
     assert.equal(plan.primaryOrigin, 'https://host.ts.net')
-    assert.equal(plan.helperBase, 'https://host.ts.net/dsh/v1/p')
+    assert.equal(plan.helperBase, 'https://host.ts.net/dsh/p')
     assert.equal(plan.instanceOrigins.aaa111, 'https://host.ts.net/dsh/v1')
     assert.equal(plan.instanceOrigins.bbb222, 'https://host.ts.net/dsh/v2')
     assert.deepEqual(ctx.added, [{ port: 443, target: 39770 }])

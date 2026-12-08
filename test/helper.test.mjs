@@ -60,15 +60,18 @@ test('exposes health, status, auth, redirects and events', async () => {
     assert.equal(status.instances.length, 1)
     assert.equal(status.instances[0].online, true)
     assert.equal(status.instances[0].activeSessions, 1)
-    assert.match(status.instances[0].permanentUrl, /\/p\/[A-Za-z0-9_-]+\/i\/abc123def456$/)
+    assert.match(status.instances[0].permanentUrl, /\/dsh\/p\/[A-Za-z0-9_-]+\/i\/abc123def456$/)
 
-    const redirect = await fetch(`${base}/p/${ctx.state.config.secret}/`, { redirect: 'manual' })
+    const redirect = await fetch(`${base}/dsh/p/${ctx.state.config.secret}/`, { redirect: 'manual' })
     assert.equal(redirect.status, 302)
     assert.equal(redirect.headers.get('location'), 'https://host.tailnet.ts.net:8443/?token=secret-token')
     assert.equal(redirect.headers.get('referrer-policy'), 'no-referrer')
 
-    const wrong = await fetch(`${base}/p/${'x'.repeat(43)}/`, { redirect: 'manual' })
+    const wrong = await fetch(`${base}/dsh/p/${'x'.repeat(43)}/`, { redirect: 'manual' })
     assert.equal(wrong.status, 404)
+
+    const oldPath = await fetch(`${base}/p/${ctx.state.config.secret}/`, { redirect: 'manual' })
+    assert.equal(oldPath.status, 404)
 
     await ctx.state.appendEvent({
       type: 'session.completed',
@@ -135,7 +138,7 @@ test('streams SSE and enforces secret rotation', async () => {
   }
 })
 
-test('serves under /dsh/v1/p with custom secret header and route links', async () => {
+test('serves under /dsh/p with custom secret header and route links', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-mobile-helper-base-'))
   const probe = createServer((socket) => socket.end())
   await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve))
@@ -147,7 +150,6 @@ test('serves under /dsh/v1/p with custom secret header and route links', async (
     ...config,
     settings: {
       ...config.settings,
-      helperBasePath: '/dsh/v1/p',
       routes: [{
         id: 'cf',
         kind: 'external',
@@ -176,27 +178,27 @@ test('serves under /dsh/v1/p with custom secret header and route links', async (
       },
     },
     primaryRouteId: 'cf',
-    helperBase: 'https://dsh.example.com/dsh/v1/p',
+    helperBase: 'https://dsh.example.com/dsh/p',
     sessions: { activeSessions: 0, liveSessions: 0, lastActivityAt: null },
   }
   await state.saveInstance(instance)
   const helper = await createHelper({ stateDir: dir, port: 0 })
   const base = `http://127.0.0.1:${helper.port}`
   try {
-    assert.equal((await fetch(`${base}/dsh/v1/p/healthz`)).status, 200)
-    assert.equal((await fetch(`${base}/dsh/v1/p/v1/status`)).status, 401)
-    const statusResponse = await fetch(`${base}/dsh/v1/p/v1/status`, {
+    assert.equal((await fetch(`${base}/dsh/p/healthz`)).status, 200)
+    assert.equal((await fetch(`${base}/dsh/p/v1/status`)).status, 401)
+    const statusResponse = await fetch(`${base}/dsh/p/v1/status`, {
       headers: { 'x-dsh-mobile-secret': secret },
     })
     assert.equal(statusResponse.status, 200)
     const status = await statusResponse.json()
     assert.equal(status.machine.routes[0].id, 'cf')
     assert.equal(status.instances[0].accessUrl, 'https://dsh.example.com/dsh/v1/?token=t')
-    assert.match(status.instances[0].permanentUrl, /\/dsh\/v1\/p\/[A-Za-z0-9_-]+\/i\/abc123def456$/)
-    const redirect = await fetch(`${base}/dsh/v1/p/${secret}/`, { redirect: 'manual' })
+    assert.match(status.instances[0].permanentUrl, /\/dsh\/p\/[A-Za-z0-9_-]+\/i\/abc123def456$/)
+    const redirect = await fetch(`${base}/dsh/p/${secret}/`, { redirect: 'manual' })
     assert.equal(redirect.status, 302)
     assert.equal(redirect.headers.get('location'), 'https://dsh.example.com/dsh/v1/?token=t')
-    const token = await (await fetch(`${base}/dsh/v1/p/v1/instances/abc123def456/token?route=cf`, {
+    const token = await (await fetch(`${base}/dsh/p/v1/instances/abc123def456/token?route=cf`, {
       headers: { 'x-dsh-mobile-secret': secret },
     })).json()
     assert.equal(token.url, 'https://dsh.example.com/dsh/v1/?token=t')

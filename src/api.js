@@ -3,8 +3,8 @@
  * the DSH origin. Every request passes DSH's Host/Origin and browser-cookie
  * admission first; the helper and Tailscale are the only external systems.
  */
+import { HELPER_BASE_PATH, TAILSCALE_FUNNEL_PORTS } from './constants.js'
 import { buildLaunchCommand, isTrustConfigured, permanentUrl } from './links.js'
-import { normalizeManual, normalizeManualHost, normalizeManualPort } from './manual.js'
 import { makeQr } from './qr.js'
 import { normalizeRoute } from './routes.js'
 import { addTrustedHost, liveTrustStatus, trustPatchSnippet } from './trust.js'
@@ -186,8 +186,17 @@ export class PluginApi {
       case 'save-route': {
         const route = normalizeRoute(body.route ?? body)
         if (!route) throw new Error('接入方式配置无效')
+        if (route.kind === 'tailscale' && route.provider === 'tailscale-funnel' && !TAILSCALE_FUNNEL_PORTS.includes(route.httpsPort)) {
+          throw new Error('Tailscale Funnel 端口只能是 443、8443 或 10000')
+        }
         if (route.kind === 'external' && !route.publicOrigin) {
           throw new Error('公网地址必须是 https://主机名[:端口]，不能带路径或查询参数')
+        }
+        if (route.kind === 'tailscale') {
+          const conflict = (this.state.config?.settings?.routes ?? []).find((item) => (
+            item.id !== route.id && item.kind === 'tailscale' && item.enabled === true && item.httpsPort === route.httpsPort
+          ))
+          if (conflict) throw new Error(`Tailscale 端口 ${route.httpsPort} 已被另一个接入方式使用`)
         }
         const duplicate = (this.state.config?.settings?.routes ?? []).find((item) => (
           item.id !== route.id && item.enabled === true && item.kind === 'external'
@@ -221,6 +230,15 @@ export class PluginApi {
       case 'set-route-enabled': {
         const id = String(body.id ?? '')
         const enabled = body.enabled === true
+        if (enabled) {
+          const route = (this.state.config?.settings?.routes ?? []).find((item) => item.id === id)
+          if (route?.kind === 'tailscale') {
+            const conflict = (this.state.config?.settings?.routes ?? []).find((item) => (
+              item.id !== id && item.kind === 'tailscale' && item.enabled === true && item.httpsPort === route.httpsPort
+            ))
+            if (conflict) throw new Error(`Tailscale 端口 ${route.httpsPort} 已被另一个接入方式使用`)
+          }
+        }
         await this.state.updateConfig((config) => ({
           ...config,
           settings: {
@@ -245,32 +263,6 @@ export class PluginApi {
         await this.reconcile()
         await this.instance.write()
         return { id }
-      }
-      case 'save-manual': {
-        const enabled = body.enabled === true
-        const host = normalizeManualHost(body.host)
-        const helperHttpsPort = normalizeManualPort(body.helperHttpsPort)
-        const instanceHttpsPort = normalizeManualPort(body.instanceHttpsPort)
-        if (enabled && !host) throw new Error('请填写公网主机名，例如 host.tailnet.ts.net')
-        if (enabled && helperHttpsPort === null) throw new Error('请填写 helper 的 HTTPS 端口')
-        if (enabled && instanceHttpsPort === null) throw new Error('请填写当前实例的 HTTPS 端口')
-        if (enabled && helperHttpsPort === instanceHttpsPort) throw new Error('helper 和实例不能使用同一个 HTTPS 端口')
-        await this.state.updateConfig((config) => {
-          const current = normalizeManual(config.settings?.manual)
-          const instanceHttpsPorts = instanceHttpsPort === null
-            ? current.instanceHttpsPorts
-            : { ...current.instanceHttpsPorts, [this.instance.id]: instanceHttpsPort }
-          return {
-            ...config,
-            settings: {
-              ...config.settings,
-              manual: { enabled, host, helperHttpsPort, instanceHttpsPorts },
-            },
-          }
-        })
-        await this.reconcile()
-        await this.instance.write()
-        return { manual: normalizeManual(this.state.config?.settings?.manual) }
       }
       case 'install-serve': {
         const result = await this.reconcile()
@@ -339,7 +331,6 @@ export class PluginApi {
     const helperStatus = await this.helper.status()
     const helperHealthy = helperStatus.running ? await this.helper.healthy() : false
     const helperLive = helperHealthy ? await this.fetchHelperStatus(config) : null
-    const manual = normalizeManual(config?.settings?.manual)
     const gatewaySnapshot = await this.serve.snapshot().catch((error) => ({
       gateway: {
         enabled: false,
@@ -354,7 +345,6 @@ export class PluginApi {
       routes: [],
       instancePaths: {},
       primaryRouteId: null,
-      helperBasePath: '/dsh/v1/p',
     }))
     const plan = this.serve.last
     const pathMap = { ...(config?.settings?.instancePaths ?? {}), ...(plan?.paths ?? {}), ...(gatewaySnapshot.instancePaths ?? {}) }
@@ -367,7 +357,7 @@ export class PluginApi {
       ?? rawRoutes.find((route) => route.enabled && route.origin)
       ?? null
     const primaryOrigin = primaryRoute?.origin ?? plan?.primaryOrigin ?? null
-    const helperBase = primaryOrigin ? `${primaryOrigin}/dsh/v1/p` : (plan?.helperBase ?? null)
+    const helperBase = primaryOrigin ? `${primaryOrigin}${HELPER_BASE_PATH}` : (plan?.helperBase ?? null)
     const host = primaryOrigin ? new URL(primaryOrigin).hostname : null
     const trustPort = primaryOrigin ? Number(new URL(primaryOrigin).port || 443) : 443
     const startup = this.ctx.get?.('webStartup')
@@ -383,7 +373,7 @@ export class PluginApi {
     }
 
     const routes = rawRoutes.map((route) => {
-      const base = route.origin ? `${route.origin}/dsh/v1/p` : null
+      const base = route.origin ? `${route.origin}${HELPER_BASE_PATH}` : null
       const instanceLinks = Object.fromEntries(records.map((record) => {
         const value = record.routes?.[route.id] ?? null
         return [record.id, {
@@ -480,7 +470,7 @@ export class PluginApi {
       healthy: helperHealthy,
       httpsPort: null,
       origin: helperBase,
-      basePath: '/dsh/v1/p',
+      basePath: HELPER_BASE_PATH,
       logTail: (await this.helper.logTail(60)).map((line) => redactSecrets(truncate(line, 400))),
     }
 
@@ -501,9 +491,6 @@ export class PluginApi {
         secretRotatedAt: config?.secretRotatedAt ?? null,
         defaultInstanceId: config?.defaultInstanceId ?? null,
         tailnetHost: host,
-        helperOrigin: helperBase,
-        permanentUrl: safePermanent(helperBase),
-        qr: safePermanent(helperBase) ? safeQr(safePermanent(helperBase)) : null,
         stateDir: this.state.displayDir(),
       },
       helper: helperInfo,
@@ -517,17 +504,6 @@ export class PluginApi {
         launchCommand,
         tailnetHost: host,
         gateway: gatewaySnapshot.gateway,
-        serveAvailable: plan?.available ?? false,
-        manual: {
-          enabled: manual.enabled,
-          host: manual.host,
-          helperHttpsPort: manual.helperHttpsPort,
-          instanceHttpsPort: manual.instanceHttpsPorts[this.instance.id] ?? null,
-          helperHttpPort: helperStatus.port,
-          dshPort: records.find((record) => record.id === this.instance.id)?.dshPort ?? this.ctx.webServer.port,
-          ready: false,
-          commands: [],
-        },
       },
       currentInstanceId: this.instance.id,
       instances,

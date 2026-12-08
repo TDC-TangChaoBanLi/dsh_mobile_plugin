@@ -4,6 +4,7 @@
  * any trusted Host, so we can move it from the loopback origin to the tailnet
  * origin without restarting DSH.
  */
+import { INSTANCE_PATH_PREFIX } from './constants.js'
 import { normalizeDnsName } from './env.js'
 
 export function normalizeOrigin(value) {
@@ -15,7 +16,7 @@ export function normalizeOrigin(value) {
 }
 
 /**
- * 规范化带路径的对外基础地址，例如 https://host/dsh/v1/p。
+ * 规范化带路径的对外基础地址，例如 https://host/dsh/p。
  * 只保留 scheme、authority 和干净路径，不接受查询、片段、用户信息和 ..。
  */
 export function normalizeBaseUrl(value) {
@@ -60,12 +61,12 @@ export function buildTokenUrl(authenticatedUrl, publicOrigin, instancePath = nul
   if (instancePath === null) return `${origin}/?token=${encodeURIComponent(token)}`
   const path = String(instancePath)
   if (!/^v[1-9][0-9]{0,2}$/.test(path)) throw new Error(`invalid instance path: ${path}`)
-  return `${origin}/dsh/${path}/?token=${encodeURIComponent(token)}`
+  return `${origin}${INSTANCE_PATH_PREFIX}/${path}/?token=${encodeURIComponent(token)}`
 }
 
 /**
  * Machine-level permanent link. `helperBase` already contains the public path,
- * for example https://host/dsh/v1/p.
+ * for example https://host/dsh/p.
  */
 export function permanentUrl(helperBase, secret, instanceId) {
   const safeSecret = assertSecret(secret)

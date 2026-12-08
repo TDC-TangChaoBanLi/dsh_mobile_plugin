@@ -32,11 +32,11 @@ test('httpsOrigin omits the default port', () => {
 
 test('permanent links carry the secret under the helper base path', () => {
   const secret = 'a'.repeat(43)
-  const base = 'https://host.ts.net/dsh/v1/p'
+  const base = 'https://host.ts.net/dsh/p'
   assert.equal(permanentUrl(base, secret), `${base}/${secret}/`)
   assert.equal(permanentUrl(base, secret, 'abc123'), `${base}/${secret}/i/abc123`)
   assert.throws(() => permanentUrl(base, 'short'))
-  assert.throws(() => permanentUrl('https://host.ts.net/dsh/v1/p?x=1', secret))
+  assert.throws(() => permanentUrl('https://host.ts.net/dsh/p?x=1', secret))
 })
 
 test('a port-less trusted-host entry covers every port', () => {

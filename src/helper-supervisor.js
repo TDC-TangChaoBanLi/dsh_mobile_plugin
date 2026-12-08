@@ -11,11 +11,11 @@ import { spawn } from 'node:child_process'
 import { promises as fs, closeSync, openSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { DEFAULT_HELPER_HTTP_PORT } from './constants.js'
 import { nowIso, sleep } from './util.js'
 
 const HELPER_VERSION = '0.1.0'
 const LOG_LIMIT = 2 * 1024 * 1024
-const DEFAULT_HELPER_PORT = 39765
 
 export class HelperSupervisor {
   constructor(options) {
@@ -103,7 +103,7 @@ export class HelperSupervisor {
     const configured = this.state.config?.ports?.helperHttp
     const preferred = Number.isInteger(configured) && configured > 0 && configured <= 65535
       ? configured
-      : DEFAULT_HELPER_PORT
+      : DEFAULT_HELPER_HTTP_PORT
     await rotateLog(this.logPath)
     const logFd = openSync(this.logPath, 'a', 0o600)
     let child
@@ -130,7 +130,7 @@ export class HelperSupervisor {
       this.lastError = 'helper process did not start'
       throw new Error(this.lastError)
     }
-    const port = await this.waitForHelperPort(child.pid, preferred)
+    const port = await this.waitForHelperPort(child.pid)
     if (port === null) {
       await stopPid(child.pid)
       this.lastError = 'helper did not report a listening port'
@@ -165,10 +165,9 @@ export class HelperSupervisor {
 
   /**
    * 等待 helper 进程公布它实际绑定的端口。
-   * 对不公布端口的旧 helper，退回使用请求的端口。
-   * @returns 实际监听端口；进程已经退出时返回 null。
+   * @returns 实际监听端口；进程退出或没有公布端口时返回 null。
    */
-  async waitForHelperPort(pid, fallbackPort) {
+  async waitForHelperPort(pid) {
     const deadline = Date.now() + 6000
     while (Date.now() < deadline) {
       const saved = await this.state.loadHelperState().catch(() => null)
@@ -176,7 +175,7 @@ export class HelperSupervisor {
       if (!isProcessAlive(pid)) return null
       await sleep(100)
     }
-    return isProcessAlive(pid) ? fallbackPort : null
+    return null
   }
 
   async waitForHealth(port) {

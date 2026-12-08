@@ -11,6 +11,7 @@ import { createServer } from 'node:http'
 import { connect } from 'node:net'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { HELPER_BASE_PATH } from '../src/constants.js'
 import { appendJsonLine, nowIso, randomId, readJson, writeJsonAtomic } from '../src/util.js'
 
 const VERSION = process.env.DSH_MOBILE_HELPER_VERSION || '0.1.0'
@@ -92,7 +93,7 @@ function bearer(req) {
 
 /**
  * 机器密钥：优先使用网关专用头，保留 Bearer 兼容本地直连。
- * 网关的 Basic Auth 会占用 Authorization，所以通过 Caddy 时必须用专用头。
+ * 网关的 Basic Auth 会占用 Authorization，所以通过网关时必须用专用头。
  */
 function machineSecret(req) {
   const custom = String(req.headers['x-dsh-mobile-secret'] ?? '').trim()
@@ -111,7 +112,7 @@ function normalizeBasePath(value) {
 
 /** 去掉配置里的公开 basePath，得到 helper 内部路径。 */
 function stripBasePath(pathname, config) {
-  const base = normalizeBasePath(config?.settings?.helperBasePath)
+  const base = HELPER_BASE_PATH
   if (!base) return pathname
   if (pathname === base) return '/'
   if (pathname.startsWith(`${base}/`)) return pathname.slice(base.length) || '/'
@@ -285,7 +286,7 @@ export async function createHelper(options) {
       }
     }
     const fallbackOrigin = originOf(req, options.actualPort)
-    const basePath = normalizeBasePath(config?.settings?.helperBasePath)
+    const basePath = HELPER_BASE_PATH
     const primaryId = config?.settings?.primaryRouteId ?? null
     const routes = []
     for (const [routeId, origin] of found) {
@@ -556,7 +557,7 @@ export async function createHelper(options) {
       await startWatching()
       return
     }
-    const permanent = pathname.match(/^\/(?:p\/)?([A-Za-z0-9_-]{20,})(?:\/i\/([^/]+))?\/?$/)
+    const permanent = pathname.match(/^\/([A-Za-z0-9_-]{20,})(?:\/i\/([^/]+))?\/?$/)
     if (permanent) {
       if (!config || !safeEqual(permanent[1], config.secret)) {
         sendJson(res, 404, { v: 1, error: { code: 'not-found', message: 'unknown link' } })

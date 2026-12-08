@@ -2,7 +2,7 @@
   "name": "dsh-mobile-remote",
   "version": "0.3.0",
   "private": true,
-  "description": "Expose DSH instances through a local Caddy gateway with Basic Auth, /dsh/vN paths, permanent links, a read-only helper, and a mobile dashboard.",
+  "description": "Expose DSH instances through the built-in gateway with Basic Auth, /dsh/vN paths, permanent links, a read-only helper, and a mobile dashboard.",
   "type": "module",
   "main": "index.js",
   "exports": {

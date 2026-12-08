@@ -2,9 +2,16 @@
  * 文件作用：定义单端口接入模型，包括内置网关配置、接入方式、实例路径分配和地址生成。
  *
  * 所有公网入口最终都指向插件内置的 Node 网关；网关按 /dsh/vN 路径把请求转给
- * 各 DSH 实例，helper 固定在 /dsh/v1/p 下。这里只做纯数据校验和路径计算，
+ * 各 DSH 实例，helper 固定在 /dsh/p 下。这里只做纯数据校验和路径计算，
  * 不启动服务器，也不访问网络，便于单元测试。
  */
+import {
+  DEFAULT_GATEWAY_LISTEN,
+  DEFAULT_TAILSCALE_FUNNEL_PORT,
+  DEFAULT_TAILSCALE_SERVE_PORT,
+  HELPER_BASE_PATH,
+  INSTANCE_PATH_PREFIX,
+} from './constants.js'
 import { normalizePasswordRecord } from './password.js'
 
 const ROUTE_ID = /^[a-z0-9][a-z0-9-]{0,39}$/
@@ -13,15 +20,15 @@ const INSTANCE_PATH = /^v[1-9][0-9]{0,2}$/
 
 /** Tailscale 方式的默认端口；同一端口不能同时是 Serve 和 Funnel。 */
 export const TAILSCALE_DEFAULT_PORTS = {
-  'tailscale-serve': 443,
-  'tailscale-funnel': 8443,
+  'tailscale-serve': DEFAULT_TAILSCALE_SERVE_PORT,
+  'tailscale-funnel': DEFAULT_TAILSCALE_FUNNEL_PORT,
 }
 
 /** 返回默认网关配置；网关是单端口模型的核心。 */
 export function defaultGateway() {
   return {
     enabled: true,
-    listen: '127.0.0.1:39770',
+    listen: DEFAULT_GATEWAY_LISTEN,
     auth: {
       user: 'dsh',
       salt: null,
@@ -42,7 +49,7 @@ export function defaultRoutes() {
       provider: 'tailscale-serve',
       label: 'Tailscale 内网',
       enabled: true,
-      httpsPort: 443,
+      httpsPort: DEFAULT_TAILSCALE_SERVE_PORT,
       publicOrigin: null,
     },
     {
@@ -51,14 +58,14 @@ export function defaultRoutes() {
       provider: 'tailscale-funnel',
       label: 'Tailscale Funnel',
       enabled: false,
-      httpsPort: 8443,
+      httpsPort: DEFAULT_TAILSCALE_FUNNEL_PORT,
       publicOrigin: null,
     },
   ]
 }
 
 /** 只接受回环地址和端口，避免网关被误绑到公网。 */
-export function normalizeListen(value, fallback = '127.0.0.1:39770') {
+export function normalizeListen(value, fallback = DEFAULT_GATEWAY_LISTEN) {
   const text = String(value ?? '').trim()
   const match = text.match(/^(127\.0\.0\.1|\[::1\]):(\d{1,5})$/)
   if (!match) return fallback
@@ -139,8 +146,8 @@ export function normalizeRoute(value) {
   }
 }
 
-/** 规范化接入方式列表；旧的手动模式会迁移成一条 external 方式。 */
-export function normalizeRoutes(value, legacyManual) {
+/** 规范化接入方式列表。 */
+export function normalizeRoutes(value) {
   const list = Array.isArray(value) ? value : []
   const routes = []
   const seen = new Set()
@@ -150,28 +157,13 @@ export function normalizeRoutes(value, legacyManual) {
     seen.add(route.id)
     routes.push(route)
   }
-  if (legacyManual?.enabled && legacyManual.host && !routes.some((route) => route.id === 'manual')) {
-    const port = Number(legacyManual.helperHttpsPort)
-    const origin = Number.isInteger(port)
-      ? `https://${legacyManual.host}${port === 443 ? '' : `:${port}`}`
-      : `https://${legacyManual.host}`
-    routes.push({
-      id: 'manual',
-      kind: 'external',
-      provider: 'manual',
-      label: '手动公网入口',
-      enabled: true,
-      httpsPort: null,
-      publicOrigin: normalizePublicOrigin(origin),
-    })
-  }
   if (routes.length === 0) routes.push(...defaultRoutes())
   return routes
 }
 
 /**
  * 给实例分配稳定的 /dsh/vN 路径。
- * 第一个实例固定拿 v1（helper 也挂在 v1 下）；其他实例优先复用已保存路径。
+ * 第一个实例固定拿 v1；其他实例优先复用已保存路径。
  */
 export function assignInstancePaths(instances, saved = {}) {
   const ordered = [...instances].sort((a, b) => String(a.startedAt ?? '').localeCompare(String(b.startedAt ?? '')))
@@ -201,13 +193,13 @@ export function assignInstancePaths(instances, saved = {}) {
 export function instanceOrigin(publicOrigin, instancePath) {
   const origin = normalizePublicOrigin(publicOrigin)
   if (!origin || !INSTANCE_PATH.test(String(instancePath))) return null
-  return `${origin}/dsh/${instancePath}`
+  return `${origin}${INSTANCE_PATH_PREFIX}/${instancePath}`
 }
 
-/** helper 的对外基础地址，固定挂在 v1/p。 */
+/** helper 的对外基础地址，固定挂在 /dsh/p。 */
 export function helperBase(publicOrigin) {
   const origin = normalizePublicOrigin(publicOrigin)
-  return origin ? `${origin}/dsh/v1/p` : null
+  return origin ? `${origin}${HELPER_BASE_PATH}` : null
 }
 
 /** 从接入方式里取出公网 origin；Tailscale 方式由运行时环境传入。 */
@@ -215,7 +207,7 @@ export function routeOrigin(route, tailscaleDnsName) {
   if (!route || route.enabled !== true) return null
   if (route.kind === 'tailscale') {
     if (!tailscaleDnsName) return null
-    return normalizePublicOrigin(`https://${tailscaleDnsName}:${route.httpsPort ?? 443}`)
+    return normalizePublicOrigin(`https://${tailscaleDnsName}:${route.httpsPort ?? DEFAULT_TAILSCALE_SERVE_PORT}`)
   }
   return normalizePublicOrigin(route.publicOrigin)
 }

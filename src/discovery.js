@@ -5,6 +5,7 @@
  */
 import { promises as fs, readFileSync, readlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { DEFAULT_DSH_PORT } from './constants.js'
 
 export async function discoverOtherInstances({ selfPid = process.pid, selfPort = null, home = homedir(), max = 20 } = {}) {
   if (process.platform !== 'linux') return []
@@ -24,7 +25,7 @@ export async function discoverOtherInstances({ selfPid = process.pid, selfPort =
     const processHome = readEnvironment(pid, 'HOME')
     if (processHome && processHome !== home) continue
     const args = command.split('\u0000').filter(Boolean)
-    const port = readFlag(args, '--port') ?? (/ web(?:\s|$)/.test(command) ? 3080 : null)
+    const port = readFlag(args, '--port') ?? (/ web(?:\s|$)/.test(command) ? DEFAULT_DSH_PORT : null)
     if (selfPort && port === selfPort) continue
     results.push({
       pid,

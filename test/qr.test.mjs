@@ -4,7 +4,7 @@ import { makeQr, clearQrCache } from '../src/qr.js'
 
 test('produces a self-contained SVG data URI', () => {
   clearQrCache()
-  const qr = makeQr('https://host.tailnet.ts.net/p/abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG/', { cellSize: 4 })
+  const qr = makeQr('https://host.tailnet.ts.net/dsh/p/abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG/', { cellSize: 4 })
   assert.ok(qr.moduleCount > 0)
   assert.ok(qr.dataUri.startsWith('data:image/svg+xml;base64,'))
   const svg = Buffer.from(qr.dataUri.split(',')[1], 'base64').toString('utf8')
@@ -14,8 +14,8 @@ test('produces a self-contained SVG data URI', () => {
 
 test('is deterministic for the same content', () => {
   clearQrCache()
-  const first = makeQr('https://example.test/p/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/')
-  const second = makeQr('https://example.test/p/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/')
+  const first = makeQr('https://example.test/dsh/p/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/')
+  const second = makeQr('https://example.test/dsh/p/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/')
   assert.equal(first.dataUri, second.dataUri)
 })
 

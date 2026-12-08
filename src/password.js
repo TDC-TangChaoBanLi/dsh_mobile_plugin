@@ -1,7 +1,7 @@
 /**
  * 文件作用：网关 Basic Auth 的密码哈希与校验。
  *
- * 使用 Node 内置的 scrypt，不依赖 bcrypt 或 Caddy。密码只在设置/重置时
+ * 使用 Node 内置的 scrypt，不依赖 bcrypt 或外部反向代理。密码只在设置/重置时
  * 计算一次；网关校验时按请求失败次数缓存，避免每个静态资源都重新计算。
  */
 import { randomBytes, scrypt, scryptSync, timingSafeEqual } from 'node:crypto'

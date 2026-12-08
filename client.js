@@ -33,7 +33,7 @@ window.__ModuleLoader__.load({
       gatewayReady: '认证已生效',
       gatewayNotReady: '未就绪',
       gatewayNotConfigured: '尚未设置密码',
-      gatewayListenHint: '只允许回环地址，例如 127.0.0.1:39770',
+      gatewayListenHint: '只允许回环地址；默认 127.0.0.1:39770，即 p_gateway。',
       routesTitle: '接入方式',
       routesDesc: '每种方式只指向网关的一个端口；页面只生成一套 /dsh/v1 路径。',
       routePrimary: '主入口',
@@ -47,6 +47,9 @@ window.__ModuleLoader__.load({
       routeOriginPlaceholder: 'https://dsh.example.com',
       routeAdd: '添加',
       routeRemove: '删除',
+      routePort: 'HTTPS 端口',
+      routePortHint: 'Tailscale Funnel 只能使用 443、8443 或 10000，默认 8443；Serve 可以使用任意未被占用的 HTTPS 端口。',
+      routeExternalHint: '名称只用于页面显示；公网地址必须与外部隧道实际使用的 HTTPS 地址完全一致。本地目标固定为内置网关：',
       routeNoOrigin: '尚未填写公网地址',
 
       setupReady: '全部就绪',
@@ -56,48 +59,12 @@ window.__ModuleLoader__.load({
       autoTrustHint: '写入当前 profile 的 connection.trustedHosts；连接会短暂重连，之后每次启动都无需再加 --trusted-host。',
       trustReady: '已信任 tailnet 域名，启动时无需再加 --trusted-host。',
       operatorHint: 'Tailscale Serve 需要操作员权限。执行一次：sudo tailscale set --operator=$USER，然后点“重新检测”。',
-      httpsHint: '请按下方“Tailscale 控制台配置”开启 MagicDNS 和 HTTPS 证书。',
-      consoleTitle: 'Tailscale 控制台配置',
-      consoleDesc: 'MagicDNS 和 HTTPS 证书只能在 Tailscale 控制台启用；插件只检测状态并写 Serve 规则，不会修改控制台。控制台文字可能随版本变化，以 MagicDNS 和 HTTPS Certificates 区域为准。',
-      consoleAdmin: 'Tailscale 控制台',
-      consoleDns: 'DNS 页面（MagicDNS 与 HTTPS 证书）',
-      consoleMachines: '设备列表（查看 DNS 名称和在线状态）',
-      consoleAcl: '访问控制（可选）',
-      consoleStep1: '打开 DNS 页面，确认 MagicDNS 已开启；没有就打开开关，页面有 Save 按钮时点保存。',
-      consoleStep2: '在同一页面的 HTTPS Certificates 区域点 Enable HTTPS，并按提示确认；按钮不可用时先完成 MagicDNS。',
-      consoleStep3: '打开设备列表，找到运行 DSH 的机器，确认状态为 Connected；点开机器可以看到 DNS 名称，形如 <机器名>.<tailnet>.ts.net。',
-      consoleStep4: '如果修改过访问控制，确认手机设备可以访问这台机器和实际使用的 Serve 端口；默认 allow all 不需要修改。',
-      consoleStep5: '回到本页点“重新检测”或“重建 Serve 映射”。',
-      consoleHintHttps: '检测到 tailnet 未启用 HTTPS 证书：请按第 1–2 步开启 MagicDNS 和 HTTPS。',
-      consoleHintDns: '没有读到 tailnet DNS 名称：确认 MagicDNS 已开启，并确认主机上的 Tailscale 已登录。',
-      consoleHintLogin: '主机上的 Tailscale 未登录：先在主机执行 tailscale up，登录与手机相同的账号。',
-      consoleHintOffline: '设备列表里这台机器不在线：先在主机启动 Tailscale，确认状态为 Connected。',
-      consoleHintMissing: '当前环境找不到 tailscale 命令：先在主机安装 Tailscale；容器或 WSL 看不到宿主机 Tailscale 时改用手动模式。',
-      consoleHintPermission: 'Serve 写入需要操作员权限，这不是控制台设置：在 Linux 主机执行 sudo tailscale set --operator=$USER。',
-      consoleHintContainer: '容器里看不到宿主机的 Tailscale：改用手动模式，或在容器内安装并登录 Tailscale。',
+      httpsHint: '请在 Tailscale 控制台的 DNS 页面开启 MagicDNS 和 HTTPS 证书：https://login.tailscale.com/admin/dns',
       setupCommand: '启动命令',
       setupRetry: '重新检测',
       setupServe: '重建 Serve 映射',
       setupHelperHint: '在下方“Helper 守护进程”卡片点“重启”；仍失败时查看 helper 日志。helper 未运行时，永久入口和 App 配对都无法使用。',
       setupNoTailscale: '未检测到 Tailscale。请先安装并登录与手机相同的 tailnet。',
-      manualTitle: '手动配置访问地址',
-      manualDesc: '当前环境看不到 Tailscale 时，在这里填写外部已经配置好的公网主机和端口。这里的两个 HTTPS 端口是 Tailscale Serve 映射到公网后的端口，不是本地端口；插件不会调用 Tailscale，也不会修改你手动写的 Serve 规则。',
-      manualEnable: '手动模式',
-      manualDisable: '关闭手动模式',
-      manualHost: '公网主机名',
-      manualHostPlaceholder: '例如 desktop.tailxxxx.ts.net',
-      manualHelperPort: 'helper HTTPS 端口（映射后）',
-      manualInstancePort: '当前实例 HTTPS 端口（映射后）',
-      manualPortHint: '两个 HTTPS 端口是 Tailscale Serve 的 --https 端口：插件自动模式下 helper 默认映射到 443，实例默认映射到 8443；手动模式请填写实际使用的映射端口，二者不能相同。',
-      manualHelperHttp: 'helper 本地端口（Serve 目标，自动选择）',
-      manualDshPort: 'DSH 本地端口（Serve 目标）',
-      manualLocalHint: '两个本地端口无需填写：helper 本地端口会自动选择空闲端口（变化后需同步更新 Serve 规则），DSH 本地端口自动识别为当前实例实际监听的端口。',
-      manualSave: '保存手动配置',
-      manualHint: '需要在有 Tailscale 的机器上为实例和 helper 各写一条 Serve 规则，并确保那台机器能访问这里的两个本地端口。只转发实例端口时，二维码会生成但配对会失败。',
-      manualReady: '手动配置完整，已生成访问链接和二维码。',
-      manualIncomplete: '手动配置还不完整，请补全主机名和两个 HTTPS 端口。',
-      manualCommands: '需要手动执行的 Serve 规则',
-      manualTargetHint: '把 <target-address> 替换成 Tailscale 所在机器能访问到的地址，一般为 127.0.0.1。只有 DSH 运行在 WSL 或容器里、Tailscale 运行在宿主机时，才需要改成宿主机地址或先做端口转发。',
       envTitle: '环境',
       envPlatform: '平台',
       envShape: '运行形态',
@@ -194,10 +161,6 @@ window.__ModuleLoader__.load({
       'reason.trust-unknown': '无法确认 DSH 的可信域名配置',
       'reason.serve-unavailable': '无法读取 Serve 状态',
       'reason.serve-port-in-use': 'Serve 端口被占用',
-      'reason.manual-host-missing': '手动模式缺少公网主机名',
-      'reason.manual-helper-port-missing': '手动模式缺少 helper HTTPS 端口',
-      'reason.manual-instance-port-missing': '手动模式缺少当前实例 HTTPS 端口',
-      'reason.manual-port-conflict': '手动模式中 helper 和实例使用了同一个 HTTPS 端口',
       'reason.helper-not-running': 'helper 未运行',
       'reason.helper-unreachable': 'helper 无响应',
       'reason.container': '运行在容器中',
@@ -254,48 +217,12 @@ window.__ModuleLoader__.load({
       autoTrustHint: 'Adds the hostname to this profile’s connection.trustedHosts. The connection reconnects briefly; later starts need no --trusted-host.',
       trustReady: 'The tailnet hostname is trusted; no --trusted-host is needed at startup.',
       operatorHint: 'Tailscale Serve needs operator permission. Run once: sudo tailscale set --operator=$USER, then press Check again.',
-      httpsHint: 'Use the Tailscale console steps below to enable MagicDNS and HTTPS certificates.',
-      consoleTitle: 'Tailscale console setup',
-      consoleDesc: 'MagicDNS and HTTPS certificates are enabled only in the Tailscale console. The plugin only reads status and writes Serve rules; it never changes the console. Labels may vary by console version; look for MagicDNS and HTTPS Certificates.',
-      consoleAdmin: 'Tailscale console',
-      consoleDns: 'DNS page (MagicDNS and HTTPS certificates)',
-      consoleMachines: 'Machines (DNS name and online state)',
-      consoleAcl: 'Access controls (optional)',
-      consoleStep1: 'Open the DNS page and confirm MagicDNS is enabled. Turn it on if needed, then save if the page shows a Save button.',
-      consoleStep2: 'In the HTTPS Certificates section on the same page, select Enable HTTPS and confirm. If the button is unavailable, finish MagicDNS first.',
-      consoleStep3: 'Open Machines, find the machine running DSH, and confirm it is Connected. Open the machine to see its DNS name, such as <machine>.<tailnet>.ts.net.',
-      consoleStep4: 'If you customized access controls, confirm the phone can reach this machine and the Serve ports in use. The default allow-all policy needs no change.',
-      consoleStep5: 'Return here and select Check again or Rebuild Serve mapping.',
-      consoleHintHttps: 'HTTPS certificates are not enabled on this tailnet. Follow steps 1-2 to enable MagicDNS and HTTPS.',
-      consoleHintDns: 'No tailnet DNS name was read. Confirm MagicDNS is enabled and the host is signed in to Tailscale.',
-      consoleHintLogin: 'Tailscale on the host is not signed in. Run tailscale up on the host and use the same account as the phone.',
-      consoleHintOffline: 'This machine is not online in Machines. Start Tailscale on the host and confirm it is Connected.',
-      consoleHintMissing: 'The tailscale command was not found. Install Tailscale on the host; in a container or WSL without host Tailscale, use manual mode.',
-      consoleHintPermission: 'Writing Serve rules needs operator permission; this is not a console setting. On Linux run sudo tailscale set --operator=$USER.',
-      consoleHintContainer: 'This container cannot see the host tailnet. Use manual mode, or install and sign in to Tailscale inside the container.',
+      httpsHint: 'Enable MagicDNS and HTTPS certificates in the Tailscale DNS page: https://login.tailscale.com/admin/dns',
       setupCommand: 'Launch command',
       setupRetry: 'Check again',
       setupServe: 'Rebuild Serve mapping',
       setupHelperHint: 'Use Restart in the Helper daemon card below; if it still fails, check the helper log. While the helper is down, permanent links and app pairing cannot work.',
       setupNoTailscale: 'Tailscale was not found. Install it and sign in to the same tailnet as your phone.',
-      manualTitle: 'Manual access configuration',
-      manualDesc: 'When this environment cannot see Tailscale, enter the public host and ports configured outside. The two HTTPS ports are the ports Tailscale Serve exposes to the tailnet, not local ports. The plugin will not call Tailscale or change your Serve rules.',
-      manualEnable: 'Manual mode',
-      manualDisable: 'Disable manual mode',
-      manualHost: 'Public host',
-      manualHostPlaceholder: 'e.g. desktop.tailxxxx.ts.net',
-      manualHelperPort: 'Helper HTTPS port (mapped)',
-      manualInstancePort: 'Current instance HTTPS port (mapped)',
-      manualPortHint: 'The two HTTPS ports are the --https ports used by Tailscale Serve: in automatic mode the helper defaults to 443 and the instance to 8443. In manual mode fill in the ports actually exposed; they must differ.',
-      manualHelperHttp: 'Helper local port (Serve target, chosen automatically)',
-      manualDshPort: 'DSH local port (Serve target)',
-      manualLocalHint: 'The two local ports need no input: the helper picks a free local port automatically (update the helper Serve rule if it changes), and the DSH local port is the port the current instance actually listens on.',
-      manualSave: 'Save manual configuration',
-      manualHint: 'Create one Serve rule for the instance and one for the helper on the machine that runs Tailscale, and make sure that machine can reach both local ports here. Forwarding only the instance port produces a QR code that cannot pair.',
-      manualReady: 'Manual configuration is complete; access links and QR codes are available.',
-      manualIncomplete: 'Manual configuration is incomplete; fill in the host and both HTTPS ports.',
-      manualCommands: 'Serve rules to create manually',
-      manualTargetHint: 'Replace <target-address> with an address reachable from the machine running Tailscale; it is usually 127.0.0.1. Only when DSH runs in WSL or a container and Tailscale runs on the host do you need the host address or a port forward.',
       envTitle: 'Environment',
       envPlatform: 'Platform',
       envShape: 'Shape',
@@ -392,10 +319,6 @@ window.__ModuleLoader__.load({
       'reason.trust-unknown': 'Cannot confirm DSH trusted-host configuration',
       'reason.serve-unavailable': 'Cannot read Serve status',
       'reason.serve-port-in-use': 'Serve port is in use',
-      'reason.manual-host-missing': 'Manual mode is missing the public host',
-      'reason.manual-helper-port-missing': 'Manual mode is missing the helper HTTPS port',
-      'reason.manual-instance-port-missing': 'Manual mode is missing the current instance HTTPS port',
-      'reason.manual-port-conflict': 'Manual mode uses the same HTTPS port for the helper and the instance',
       'reason.helper-not-running': 'Helper is not running',
       'reason.helper-unreachable': 'Helper is not responding',
       'reason.container': 'Running in a container',
@@ -406,6 +329,7 @@ window.__ModuleLoader__.load({
     const css = `
 .dshmr-root{display:flex;flex-direction:column;gap:14px;padding:2px 0 24px;color:var(--dsw-alias-label-primary);font-size:14px;line-height:22px}
 .dshmr-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding:4px 0 6px}
+.dshmr-head>.dshmr-btn{min-width:72px}
 .dshmr-title{font-size:18px;line-height:26px;font-weight:600;margin:0}
 .dshmr-sub{color:var(--dsw-alias-label-secondary);font-size:13px;line-height:20px;margin:6px 0 0;max-width:720px}
 .dshmr-card{border:.5px solid var(--dsw-alias-border-l2);border-radius:12px;padding:16px;background:var(--dsw-alias-bg-layer-1,transparent)}
@@ -422,7 +346,7 @@ window.__ModuleLoader__.load({
 .dshmr-dot.bad{background:var(--dsw-alias-state-error-primary,#c4453c)}
 .dshmr-dot.warn{background:#c98a1b}
 .dshmr-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
-.dshmr-btn{appearance:none;border:.5px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-primary);border-radius:8px;height:30px;padding:0 12px;font:inherit;font-size:13px;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+.dshmr-btn{appearance:none;border:.5px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-primary);border-radius:8px;height:30px;padding:0 12px;font:inherit;font-size:13px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;flex:0 0 auto}
 .dshmr-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
 .dshmr-btn:disabled{opacity:.5;cursor:default}
 .dshmr-btn.primary{background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-layer-2,#fff);border-color:transparent}
@@ -766,41 +690,7 @@ window.__ModuleLoader__.load({
               h('div', { className: 'dshmr-actions' }, h(CopyButton, { text: setup.launchCommand, t }))) : null),
         h('div', { className: 'dshmr-actions' },
           h(Button, { onClick: () => act('refresh'), disabled: Boolean(busy) }, busy ? t('busy') : t('setupRetry')),
-          setup.manual?.enabled
-            ? null
-            : h(Button, { onClick: () => act('install-serve'), disabled: Boolean(busy) }, t('setupServe'))));
-    }
-
-    function TailscaleConsoleCard({ state, t }) {
-      const reasons = Array.isArray(state.setup?.reasons) ? state.setup.reasons : [];
-      const hintKey = reasons.includes('tailscale-login-required') ? 'consoleHintLogin'
-        : reasons.includes('tailscale-not-running') || reasons.includes('tailscale-offline')
-          ? 'consoleHintOffline'
-          : reasons.includes('tailscale-missing') ? 'consoleHintMissing'
-            : reasons.includes('tailscale-https-disabled') ? 'consoleHintHttps'
-              : reasons.includes('tailnet-dns-missing') ? 'consoleHintDns'
-                : reasons.includes('tailscale-permission') ? 'consoleHintPermission'
-                  : reasons.includes('container-without-tailscale') ? 'consoleHintContainer'
-                    : null;
-      const link = (label, href) => h('div', { className: 'dshmr-linkbox', key: href },
-        h('div', { className: 'dshmr-link-label' }, label),
-        h('div', { className: 'dshmr-link-row' },
-          h('a', {
-            className: 'dshmr-link',
-            href,
-            target: '_blank',
-            rel: 'noreferrer noopener',
-            style: { color: 'inherit', textDecoration: 'none', whiteSpace: 'normal', overflowWrap: 'anywhere' },
-          }, href),
-          h(CopyButton, { text: href, t })));
-      return h(Card, { title: t('consoleTitle'), description: t('consoleDesc') },
-        hintKey ? h('div', { className: 'dshmr-alert', style: { marginBottom: 10 } }, t(hintKey)) : null,
-        h('ol', { style: { margin: '4px 0 0', paddingLeft: 20 } },
-          [1, 2, 3, 4, 5].map((step) => h('li', { key: step }, t(`consoleStep${step}`)))),
-        link(t('consoleAdmin'), 'https://login.tailscale.com/admin'),
-        link(t('consoleDns'), 'https://login.tailscale.com/admin/dns'),
-        link(t('consoleMachines'), 'https://login.tailscale.com/admin/machines'),
-        link(t('consoleAcl'), 'https://login.tailscale.com/admin/acls'));
+          h(Button, { onClick: () => act('install-serve'), disabled: Boolean(busy) }, t('setupServe'))));
     }
 
     function GatewayCard({ state, busy, act, t }) {
@@ -848,6 +738,37 @@ window.__ModuleLoader__.load({
           h(Button, { onClick: () => act('probe-gateway'), disabled: Boolean(busy) }, t('gatewayProbe'))));
     }
 
+    function TailscalePortRow({ route, busy, act, t }) {
+      const [port, setPort] = useState(String(route.httpsPort ?? ''));
+      useEffect(() => {
+        setPort(String(route.httpsPort ?? ''));
+      }, [route.httpsPort]);
+      const save = () => act('save-route', {
+        route: {
+          id: route.id,
+          kind: route.kind,
+          provider: route.provider,
+          label: route.label,
+          enabled: route.enabled,
+          httpsPort: Number(port),
+          publicOrigin: null,
+        },
+      });
+      return h('div', null,
+        h('div', { className: 'dshmr-link-row', style: { marginTop: 6 } },
+          h('span', { className: 'dshmr-link-label' }, t('routePort')),
+          h('input', {
+            className: 'dshmr-input',
+            type: 'number',
+            min: 1,
+            max: 65535,
+            value: port,
+            onChange: (event) => setPort(event.target.value),
+          }),
+          h(Button, { onClick: save, disabled: Boolean(busy) || !port }, t('save'))),
+        h('p', { className: 'dshmr-hint', style: { marginTop: 4 } }, t('routePortHint')));
+    }
+
     function RoutesCard({ state, busy, act, t }) {
       const routes = Array.isArray(state.routes) ? state.routes : [];
       const [provider, setProvider] = useState('cloudflare-tunnel');
@@ -873,6 +794,11 @@ window.__ModuleLoader__.load({
             route.primary ? h(Badge, { tone: 'ok' }, t('routePrimary')) : null,
             h(Badge, { tone: route.enabled ? 'ok' : 'warn' }, route.enabled ? t('routeEnable') : t('routeDisable'))),
           h('div', { className: 'dshmr-hint' }, route.origin || t('routeNoOrigin')),
+          route.kind === 'tailscale' ? h(TailscalePortRow, { route, busy, act, t }) : null,
+          route.kind === 'external'
+            ? h('p', { className: 'dshmr-hint', style: { marginTop: 4 } },
+              `${t('routeExternalHint')} ${state.gateway?.listen || '127.0.0.1:39770'}`)
+            : null,
           route.error ? h('div', { className: 'dshmr-alert', style: { marginTop: 6 } }, route.error) : null,
           route.permanentUrl ? h('div', { className: 'dshmr-link-row', style: { marginTop: 6 } },
             h('div', { className: 'dshmr-link', title: route.permanentUrl }, route.permanentUrl),
@@ -980,12 +906,7 @@ window.__ModuleLoader__.load({
           }, t('save'))),
         h('div', { style: { marginTop: 10 } },
           h(Row, { label: t('machineLabel') }, state.machine?.label || '—'),
-          h(Row, { label: t('envHost') }, state.machine?.tailnetHost || '—'),
-          h(Row, { label: t('permanentLink') }, state.machine?.permanentUrl
-            ? h('span', { className: 'dshmr-mono' }, state.machine.permanentUrl)
-            : '—')),
-        state.machine?.qr ? h('div', { className: 'dshmr-qr', style: { marginTop: 10 } },
-          h('img', { src: state.machine.qr.dataUri, alt: 'Pairing QR' })) : null);
+          h(Row, { label: t('envHost') }, state.machine?.tailnetHost || '—')));
     }
 
     function HelperCard({ state, busy, act, t }) {
@@ -1124,7 +1045,6 @@ window.__ModuleLoader__.load({
         h(SetupCard, { state: data, busy, act, t }),
         h(GatewayCard, { state: data, busy, act, t }),
         h(RoutesCard, { state: data, busy, act, t }),
-        !data.setup?.manual?.enabled ? h(TailscaleConsoleCard, { state: data, t }) : null,
         h(EnvironmentCard, { state: data, busy, act, t }),
         h(MachineCard, { state: data, busy, act, t }),
         h(HelperCard, { state: data, busy, act, t }),
