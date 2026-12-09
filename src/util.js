@@ -131,8 +131,10 @@ export function redactSecrets(text) {
     .replace(/\/dsh\/p\/[A-Za-z0-9_-]{20,}\//g, '/dsh/p/***/')
     .replace(/([?&]token=)[A-Za-z0-9_-]+/g, '$1***')
     .replace(/(Authorization:\s*Bearer\s+)[A-Za-z0-9._-]+/gi, '$1***')
+    .replace(/(Authorization:\s*Basic\s+)[A-Za-z0-9+/=]+/gi, '$1***')
     .replace(/(X-DSH-Mobile-Secret:\s*)[A-Za-z0-9._-]+/gi, '$1***')
     .replace(/("secret"\s*:\s*")[^"]+(")/g, '$1***$2')
+    .replace(/("password"\s*:\s*")[^"]+(")/g, '$1***$2')
 }
 
 export function truncate(text, limit = 500) {

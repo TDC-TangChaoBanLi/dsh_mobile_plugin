@@ -15,10 +15,10 @@ export const INSTANCE_PATH_PREFIX = '/dsh'
 export const DEFAULT_GATEWAY_LISTEN = '127.0.0.1:39770'
 
 /** 网关进程与内置 helper 的共享版本号；gateway.pid 用它识别旧进程。 */
-export const GATEWAY_VERSION = '0.4.0'
+export const GATEWAY_VERSION = '0.5.0'
 
 /** gateway.json 的 schema 版本。 */
-export const GATEWAY_CONFIG_VERSION = 2
+export const GATEWAY_CONFIG_VERSION = 3
 
 /** DSH 的默认回环端口，仅用于展示和发现，不参与网关目标固定。 */
 export const DEFAULT_DSH_PORT = 3080

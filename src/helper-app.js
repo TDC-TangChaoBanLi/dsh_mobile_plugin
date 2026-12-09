@@ -29,6 +29,9 @@ export function createHelperApp(options) {
   const stateDir = options.stateDir
   const logger = options.logger ?? console
   const version = options.version ?? GATEWAY_VERSION
+  let maxSubscribers = Number.isInteger(options.maxSubscribers) && options.maxSubscribers > 0
+    ? options.maxSubscribers
+    : 32
   const configPath = join(stateDir, 'config.json')
   const instancesDir = join(stateDir, 'instances')
   const eventsPath = join(stateDir, 'events.jsonl')
@@ -37,6 +40,7 @@ export function createHelperApp(options) {
   const observed = new Set()
   let tailOffset = 0
   let watching = false
+  let secretFingerprint = null
   let refreshTimer = null
   let watchTimer = null
 
@@ -266,6 +270,12 @@ export function createHelperApp(options) {
       tailOffset = 0
     }
     const tick = async () => {
+      const config = await readConfig()
+      const nextSecret = config?.secret ?? null
+      if (secretFingerprint !== null && nextSecret !== secretFingerprint) {
+        closeSubscribers()
+      }
+      secretFingerprint = nextSecret
       let size = 0
       try {
         size = (await fs.stat(eventsPath)).size
@@ -290,7 +300,6 @@ export function createHelperApp(options) {
         return
       }
       tailOffset = size
-      const config = await readConfig()
       const pinned = new Set(config?.pinnedInstanceIds ?? [])
       for (const line of text.split('\n')) {
         if (!line) continue
@@ -346,6 +355,23 @@ export function createHelperApp(options) {
     }
     events.sort((a, b) => String(a.at).localeCompare(String(b.at)))
     return events.slice(0, limit)
+  }
+
+  /** 关闭所有 SSE 订阅；密钥轮换或网关关闭时使用。 */
+  function closeSubscribers() {
+    for (const res of subscribers) {
+      try {
+        res.end()
+      } catch {
+        // 已断开的订阅无需处理。
+      }
+    }
+    subscribers.clear()
+  }
+
+  /** 更新 SSE 订阅上限；网关读取隐藏安全配置后调用。 */
+  function setMaxSubscribers(value) {
+    if (Number.isInteger(value) && value > 0) maxSubscribers = value
   }
 
   async function handle(req, res) {
@@ -412,6 +438,10 @@ export function createHelperApp(options) {
     }
     if (pathname === '/v1/stream') {
       if (!requireAuth(req, res, config)) return
+      if (subscribers.size >= maxSubscribers) {
+        sendJson(res, 503, { v: 1, error: { code: 'busy', message: 'too many event streams' } })
+        return
+      }
       res.writeHead(200, {
         'content-type': 'text/event-stream; charset=utf-8',
         'cache-control': 'no-store',
@@ -499,15 +529,9 @@ export function createHelperApp(options) {
     buildStatus,
     readEvents,
     readInstances,
+    setMaxSubscribers,
     close: async () => {
-      for (const res of subscribers) {
-        try {
-          res.end()
-        } catch {
-          // Ignore a closed subscriber.
-        }
-      }
-      subscribers.clear()
+      closeSubscribers()
       if (refreshTimer) clearInterval(refreshTimer)
       if (watchTimer) clearInterval(watchTimer)
       refreshTimer = null

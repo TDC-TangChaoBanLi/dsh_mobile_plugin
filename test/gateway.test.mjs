@@ -8,8 +8,8 @@ import { createPasswordRecord, verifyPassword } from '../src/password.js'
 import { assignInstancePaths, defaultGateway, normalizeGateway, normalizePublicOrigin } from '../src/routes.js'
 import { StateStore } from '../src/state.js'
 
-function gatewayWithPassword(password = 'correct horse battery staple') {
-  const auth = createPasswordRecord(password)
+async function gatewayWithPassword(password = 'correct horse battery staple') {
+  const auth = await createPasswordRecord(password)
   return normalizeGateway({
     ...defaultGateway(),
     auth: { user: 'dsh', ...auth },
@@ -20,13 +20,13 @@ async function fixture({ password = 'correct horse battery staple', fetchStatus 
   const dir = await mkdtemp(join(tmpdir(), 'dsh-mobile-gateway-'))
   const state = new StateStore({ dir, home: tmpdir(), label: 'test' })
   await state.init()
-  await state.updateConfig((config) => ({
+  await state.updateConfig(async (config) => ({
     ...config,
     pinnedInstanceIds: ['aaa111', 'bbb222'],
     pinnedInitializedAt: new Date().toISOString(),
     settings: {
       ...config.settings,
-      gateway: password ? gatewayWithPassword(password) : normalizeGateway({ ...defaultGateway(), auth: { user: 'dsh' } }),
+      gateway: password ? await gatewayWithPassword(password) : normalizeGateway({ ...defaultGateway(), auth: { user: 'dsh' } }),
     },
   }))
   const added = []
@@ -70,7 +70,7 @@ test('normalizes only https origins without paths', () => {
 })
 
 test('password records verify without storing plaintext', async () => {
-  const record = createPasswordRecord('a strong password')
+  const record = await createPasswordRecord('a strong password')
   assert.equal(await verifyPassword(record, 'a strong password'), true)
   assert.equal(await verifyPassword(record, 'wrong'), false)
   assert.equal(JSON.stringify(record).includes('a strong password'), false)
@@ -96,8 +96,12 @@ test('reconciles one Tailscale gateway rule and writes targets', async () => {
     const gatewayConfig = JSON.parse(await readFile(join(ctx.dir, 'gateway.json'), 'utf8'))
     assert.equal(gatewayConfig.listen, '127.0.0.1:39770')
     assert.deepEqual(gatewayConfig.targets.instances, { v1: 3080, v2: 3081 })
-    assert.equal(gatewayConfig.v, 2)
+    assert.equal(gatewayConfig.v, 3)
     assert.equal(gatewayConfig.targets.helper, undefined)
+    assert.deepEqual(gatewayConfig.hosts, ['host.ts.net'])
+    assert.equal(gatewayConfig.security.enabled, true)
+    assert.equal(gatewayConfig.security.maxFailedAttempts, 3)
+    assert.ok(gatewayConfig.machineId)
   } finally {
     await rm(ctx.dir, { recursive: true, force: true })
   }

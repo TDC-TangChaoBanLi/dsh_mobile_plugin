@@ -244,6 +244,7 @@ export class StateStore {
       sessionId: event.sessionId ?? null,
       reason: event.reason ?? null,
       toolName: event.toolName ?? null,
+      detail: typeof event.detail === 'string' ? event.detail : null,
     }
     await appendJsonLine(this.eventsPath, next)
     return next

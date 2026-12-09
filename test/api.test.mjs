@@ -16,7 +16,7 @@ async function fixture(record = { state: 'running' }) {
   await state.saveInstance({
     id: ID, key: 'web:3090', name: 'web · demo', dshPort: 3090, ...record,
   })
-  const calls = { reconcile: 0, write: 0 }
+  const calls = { reconcile: 0, write: 0, gateway: null }
   const api = new PluginApi({
     ctx: {
       webServer: {
@@ -34,6 +34,10 @@ async function fixture(record = { state: 'running' }) {
     serve: {
       supervisor: { gatewayPath: '/tmp/gateway.mjs' },
       last: null,
+      setGateway: async (value) => {
+        calls.gateway = value
+        return { ok: true, configuredAt: '2026-12-09T00:00:00.000Z', listen: value.listen ?? '127.0.0.1:39770' }
+      },
       snapshot: async () => ({
         gateway: { enabled: true, authConfigured: true, listen: '127.0.0.1:39770', running: true, ok: true, errorKind: null, error: null, supervisor: { pid: 1, version: '0.4.0', startedAt: null } },
         routes: [],
@@ -96,6 +100,74 @@ test('setting a default pins the instance; unpinning clears the default', async 
 
     await ctx.api.runAction('set-instance-pinned', { instanceId: ID, pinned: false })
     assert.equal(ctx.state.config.defaultInstanceId, null)
+  } finally {
+    await ctx.close()
+  }
+})
+
+
+test('limits password and cleanup changes to the local administrator', async () => {
+  const ctx = await fixture()
+  try {
+    await assert.rejects(
+      () => ctx.api.runAction('save-gateway', { password: 'a very strong password' }, { localAdmin: false }),
+      (error) => error.code === 'local-admin-only' && error.statusCode === 403,
+    )
+    assert.equal(ctx.calls.gateway, null)
+    await assert.rejects(
+      () => ctx.api.runAction('cleanup', { confirm: true }, { localAdmin: false }),
+      (error) => error.code === 'local-admin-only',
+    )
+
+    const result = await ctx.api.runAction(
+      'save-gateway',
+      { user: 'dsh', listen: '127.0.0.1:39770', password: 'a very strong password' },
+      { localAdmin: true },
+    )
+    assert.equal(result.ok, true)
+    assert.equal(ctx.calls.gateway.password, 'a very strong password')
+    const events = await ctx.state.readEventsSince(null, 20)
+    assert.ok(events.some((event) => event.type === 'security.password_changed'))
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('rotates the permanent entry and records a security event', async () => {
+  const ctx = await fixture()
+  try {
+    const before = ctx.state.config.secret
+    const result = await ctx.api.runAction('regenerate-secret', {}, { localAdmin: false })
+    assert.ok(result.rotatedAt)
+    assert.notEqual(ctx.state.config.secret, before)
+    assert.ok(ctx.calls.write >= 1)
+    const events = await ctx.state.readEventsSince(null, 20)
+    assert.ok(events.some((event) => event.type === 'security.secret_rotated'))
+  } finally {
+    await ctx.close()
+  }
+})
+
+test('reports adminAllowed and security alerts in state', async () => {
+  const ctx = await fixture()
+  try {
+    await ctx.state.appendEvent({
+      type: 'security.auth_attack',
+      reason: 'lockout',
+      detail: JSON.stringify({ until: '2026-12-09T00:01:00.000Z' }),
+    })
+    const remote = await ctx.api.buildState({ req: {
+      headers: { host: 'dsh.example.com' },
+      socket: { remoteAddress: '127.0.0.1' },
+    } })
+    assert.equal(remote.gateway.adminAllowed, false)
+    assert.ok(remote.securityAlerts.some((event) => event.type === 'security.auth_attack'))
+
+    const local = await ctx.api.buildState({ req: {
+      headers: { host: '127.0.0.1:3090' },
+      socket: { remoteAddress: '127.0.0.1' },
+    } })
+    assert.equal(local.gateway.adminAllowed, true)
   } finally {
     await ctx.close()
   }

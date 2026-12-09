@@ -47,11 +47,14 @@ DSH 每次启动都会生成新的进程 token。插件不会把 token 固定下
 - 直达链接包含当前 token，形如 `https://<入口>/dsh/v1/?token=<token>`，DSH 重启后失效。
 - 永久入口形如 `https://<入口>/dsh/p/<配对密钥>/`，本身不包含 DSH token。
 - 网关内置的 helper 收到永久入口请求时，读取 `instances/<id>.json` 中最新的 token URL，再返回 302。
+- helper 的状态、token 和事件流要求 `X-DSH-Mobile-Secret`；网关 Basic Auth 不会替客户端注入配对密钥。
 - 插件按 `settings.heartbeatMs`（默认 10 秒）刷新实例记录，因此 DSH 重启后永久入口会在下一次心跳后恢复。
 
-永久入口里固定的是每台机器的配对密钥，不是 DSH token。它相当于一把 bearer 凭据，应当按密码对待；泄露后在页面轮换密钥即可让所有旧链接失效。
+永久入口里固定的是每台机器的配对密钥，不是 DSH token。它相当于一把 bearer 凭据，应当按密码对待；泄露后在页面点“立即更换永久入口”即可让所有旧链接和旧二维码失效。
 
 端口和地址的固定名称见总仓库 [端口与地址名称](https://github.com/TDC-TangChaoBanLi/dsh_mobile_web/blob/main/docs/ports-and-urls.md)。Tailscale Funnel 只允许 443、8443、10000 三个端口，插件默认使用 8443，另外两个可以留给其他服务。
+
+公网暴露的风险、隐藏安全配置、密码尝试锁定、限流熔断、安全告警和永久入口更换见总仓库 [公网暴露安全说明](https://github.com/TDC-TangChaoBanLi/dsh_mobile_web/blob/main/docs/public-exposure-security.md)。
 
 完整的原理、单端口路径、内置网关、Windows/Linux/容器/WSL 教程和手机连接说明见 [docs/DETAIL.md](docs/DETAIL.md) 与总仓库 [公网接入](https://github.com/TDC-TangChaoBanLi/dsh_mobile_web/blob/main/docs/public-access.md)。总仓库文档：
 
@@ -80,7 +83,7 @@ node --check index.js
 | 路径 | 作用 |
 | --- | --- |
 | `index.js` | Host 入口：状态、迁移、网关、事件、路由 |
-| `src/` | 环境探测、状态、链接、QR、内置网关、内置 helper、存活回收、迁移、路由、自启、发现 |
+| `src/` | 环境探测、状态、链接、QR、内置网关、隐藏安全策略、内置 helper、存活回收、迁移、路由、自启、发现 |
 | `src/helper-app.js` | 网关进程内的只读 helper（状态、token、SSE、永久入口） |
 | `gateway/gateway.mjs` | 内置单端口网关进程，同时提供 `/dsh/p` helper |
 | `client.js` | Settings 页面的浏览器模块 |

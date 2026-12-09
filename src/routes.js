@@ -13,6 +13,7 @@ import {
   INSTANCE_PATH_PREFIX,
 } from './constants.js'
 import { normalizePasswordRecord } from './password.js'
+import { GATEWAY_SECURITY_DEFAULTS, normalizeGatewaySecurity } from './security.js'
 
 const ROUTE_ID = /^[a-z0-9][a-z0-9-]{0,39}$/
 const HOST = /^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?$/i
@@ -33,10 +34,11 @@ export function defaultGateway() {
       user: 'dsh',
       salt: null,
       hash: null,
-      iterations: 16384,
+      iterations: 32768,
       keyLength: 32,
       configuredAt: null,
     },
+    security: { ...GATEWAY_SECURITY_DEFAULTS },
   }
 }
 
@@ -89,7 +91,7 @@ export function normalizeGateway(value) {
       user: /^[A-Za-z0-9._-]{1,32}$/.test(user) ? user : 'dsh',
       salt: record?.salt ?? null,
       hash: record?.hash ?? null,
-      iterations: record?.iterations ?? 16384,
+      iterations: record?.iterations ?? 32768,
       keyLength: record?.keyLength ?? 32,
       configuredAt: record?.configuredAt ?? null,
     },

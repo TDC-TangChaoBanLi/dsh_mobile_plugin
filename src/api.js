@@ -7,6 +7,7 @@ import { HELPER_BASE_PATH, TAILSCALE_FUNNEL_PORTS } from './constants.js'
 import { resolveAliasId } from './helper-app.js'
 import { buildLaunchCommand, isTrustConfigured, permanentUrl } from './links.js'
 import { isRecordLive } from './liveness.js'
+import { isLocalAdminRequest, isLoopbackHostname } from './security.js'
 import { makeQr } from './qr.js'
 import { normalizeRoute } from './routes.js'
 import { addTrustedHost, liveTrustStatus, trustPatchSnippet } from './trust.js'
@@ -15,6 +16,7 @@ import { nowIso, redactSecrets, truncate } from './util.js'
 const STATE_PATH = '/dsh-mobile/api/state'
 const ACTION_PATH = '/dsh-mobile/api/action'
 const MAX_BODY = 64 * 1024
+const LOCAL_ONLY_ACTIONS = new Set(['save-gateway', 'cleanup'])
 
 /** 这些错误只影响 Tailscale 接入方式，不影响已经可用的 Manual 入口。 */
 const OPTIONAL_TAILSCALE_ERRORS = new Set([
@@ -85,7 +87,7 @@ export class PluginApi {
       return
     }
     try {
-      const state = await this.buildState()
+      const state = await this.buildState({ req })
       sendJson(res, 200, { ok: true, state })
     } catch (error) {
       this.logger.error?.(`[dsh-mobile] state failed: ${redactSecrets(error?.stack ?? error)}`)
@@ -108,20 +110,30 @@ export class PluginApi {
     }
     const action = String(body?.action ?? '')
     try {
-      const result = await this.runAction(action, body ?? {})
+      const result = await this.runAction(action, body ?? {}, { req })
       if (result?.deleted) {
         sendJson(res, 200, { ok: true, deleted: true })
         return
       }
-      const state = await this.buildState()
+      const state = await this.buildState({ req })
       sendJson(res, 200, { ok: true, result: result ?? null, state })
     } catch (error) {
       this.logger.warn?.(`[dsh-mobile] action ${action} failed: ${redactSecrets(error?.message ?? error)}`)
-      sendJson(res, 400, { ok: false, error: { code: 'action-failed', message: String(error?.message ?? error) } })
+      const status = Number.isInteger(error?.statusCode) ? error.statusCode : 400
+      sendJson(res, status, {
+        ok: false,
+        error: { code: error?.code ?? 'action-failed', message: String(error?.message ?? error) },
+      })
     }
   }
 
-  async runAction(action, body) {
+  async runAction(action, body, context = {}) {
+    if (LOCAL_ONLY_ACTIONS.has(action) && context.localAdmin !== true) {
+      const error = new Error('这个操作只能在服务器本机通过回环地址执行')
+      error.code = 'local-admin-only'
+      error.statusCode = 403
+      throw error
+    }
     switch (action) {
       case 'refresh': {
         await this.reap()
@@ -153,7 +165,16 @@ export class PluginApi {
       }
       case 'regenerate-secret': {
         await this.state.rotateSecret()
-        return { rotatedAt: new Date().toISOString() }
+        const rotatedAt = new Date().toISOString()
+        await this.state.appendEvent({
+          type: 'security.secret_rotated',
+          reason: 'rotated',
+          detail: JSON.stringify({ rotatedAt }),
+        }).catch((error) => {
+          this.logger.warn?.(`[dsh-mobile] could not append rotation event: ${redactSecrets(error?.message ?? error)}`)
+        })
+        await this.instance.write().catch(() => {})
+        return { rotatedAt }
       }
       case 'rename-machine': {
         const label = String(body.label ?? '').trim()
@@ -212,12 +233,22 @@ export class PluginApi {
         return { defaultInstanceId: id }
       }
       case 'save-gateway': {
+        const passwordChanged = typeof body.password === 'string' && body.password.length > 0
         const result = await this.serve.setGateway({
           listen: body.listen,
           user: body.user,
           password: body.password,
         })
         if (!result.ok) throw new Error(result.error)
+        if (passwordChanged) {
+          await this.state.appendEvent({
+            type: 'security.password_changed',
+            reason: 'local',
+            detail: JSON.stringify({ configuredAt: result.configuredAt ?? null }),
+          }).catch((error) => {
+            this.logger.warn?.(`[dsh-mobile] could not append password event: ${redactSecrets(error?.message ?? error)}`)
+          })
+        }
         await this.reconcile()
         return result
       }
@@ -385,6 +416,30 @@ export class PluginApi {
     })
   }
 
+  /** 读取最近的几条安全告警，供设置页显示横幅。 */
+  async readSecurityAlerts() {
+    try {
+      const events = await this.state.readEventsSince(null, 500)
+      const cutoff = Date.now() - 24 * 60 * 60 * 1000
+      return events
+        .filter((event) => typeof event?.type === 'string' && event.type.startsWith('security.'))
+        .filter((event) => {
+          const at = Date.parse(String(event.at ?? ''))
+          return Number.isFinite(at) && at >= cutoff
+        })
+        .slice(-5)
+        .map((event) => ({
+          id: event.id,
+          at: event.at,
+          type: event.type,
+          reason: event.reason ?? null,
+          detail: event.detail ?? null,
+        }))
+    } catch {
+      return []
+    }
+  }
+
   /** 当前主入口的 Host；用于 trusted-host 和自启命令。 */
   primaryHost() {
     const origin = this.serve.last?.primaryOrigin
@@ -396,7 +451,8 @@ export class PluginApi {
     }
   }
 
-  async buildState() {
+  async buildState(options = {}) {
+    const localAdmin = isLocalAdminRequest(options.req)
     const environment = await this.env.refresh()
     const config = await this.state.reloadConfig()
     const records = await this.state.listInstances()
@@ -413,6 +469,8 @@ export class PluginApi {
         ok: false,
         errorKind: 'snapshot-failed',
         error: String(error?.message ?? error),
+        security: null,
+        securityAt: null,
       },
       routes: [],
       instancePaths: {},
@@ -489,6 +547,13 @@ export class PluginApi {
       if (message && !optionalDetails[kind]) optionalDetails[kind] = String(message)
     }
     const externalPrimary = primaryRoute?.kind === 'external'
+    const bindHost = String(this.ctx.webServer?.host ?? '')
+    if (bindHost && !isLoopbackHostname(bindHost)) {
+      noteReason(
+        'dsh-not-loopback',
+        `DSH 监听在 ${bindHost}，不是回环地址；公网可能绕过网关直接访问 DSH。请让 DSH 只监听 127.0.0.1 或 ::1。`,
+      )
+    }
     if (gatewaySnapshot.gateway?.errorKind === 'snapshot-failed') {
       noteReason('gateway-config-invalid', `无法读取内置网关状态：${gatewaySnapshot.gateway.error ?? '未知错误'}`)
     } else if (!gatewaySnapshot.gateway?.enabled) {
@@ -611,7 +676,9 @@ export class PluginApi {
         primaryOrigin,
         helperBase,
         routes: routes.length,
+        adminAllowed: localAdmin,
       },
+      securityAlerts: await this.readSecurityAlerts(),
       machine: {
         id: config?.machineId ?? null,
         label: config?.label ?? null,

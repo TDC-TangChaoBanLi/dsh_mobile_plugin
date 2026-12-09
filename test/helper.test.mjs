@@ -175,7 +175,12 @@ test('streams SSE and enforces secret rotation', async () => {
     assert.match(text, /event: hello/)
     controller.abort()
 
+    const oldSecret = ctx.state.config.secret
     await ctx.state.rotateSecret()
+    const oldLink = await fetch(`${base}/dsh/p/${oldSecret}/`, { redirect: 'manual' })
+    assert.equal(oldLink.status, 404)
+    const newLink = await fetch(`${base}/dsh/p/${ctx.state.config.secret}/`, { redirect: 'manual' })
+    assert.equal(newLink.status, 302)
     const old = await fetch(`${base}/v1/status`, {
       headers: { authorization: `Bearer ${'x'.repeat(43)}` },
     })

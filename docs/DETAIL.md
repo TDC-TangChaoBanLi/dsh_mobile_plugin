@@ -311,7 +311,7 @@ https://<入口>/dsh/v2/        -> DSH 实例 2
 ### 设置网关
 
 1. 打开插件页面的“内置网关”卡片。
-2. 填写监听地址、用户名和密码。网关由插件自动启动，不需要安装 Caddy 或其他反向代理。
+2. 填写监听地址、用户名和密码。网关由插件自动启动，不需要安装 Caddy 或其他反向代理。密码只能在服务器本机通过回环地址修改；公网入口和 App 只读。
 3. 点“保存”。插件用 scrypt 生成密码哈希，写 `gateway.json`，启动或重启网关进程，并探测 `/__dsh_gateway/healthz` 是否返回 401。
 4. 网关未运行或密码未设置时，公共入口默认禁用；日志在 `gateway.log`。
 
@@ -351,6 +351,7 @@ Serve 和 Funnel 的公网端口都可以在插件“接入方式”里修改。
 
 - 网关密码只在首次添加设备时输入一次；App 加密保存，不需要每次复制。
 - 重置密码后旧设备需要重新输入；轮换配对密钥后需要重新扫码。
+- 设置页的“立即更换永久入口”会改变 `/dsh/p/<配对密钥>/` 中的密钥段，旧链接和旧二维码立即失效；它不改变域名、网关密码或已有 DSH 会话。
 
 ## 手机扫码连接
 
@@ -446,9 +447,10 @@ Tailscale Serve 的权限准备按系统区分：
 ## 安全模型
 
 - 默认通过 Tailscale 内网访问；也可以让同一个内置网关对接 Funnel、Cloudflare、frp 或 TryCloudflare。
-- 每台机器一个 32 字节配对密钥，只存在于状态目录的 `config.json`（0600）；可在页面一键轮换，旧链接立即失效。
+- 每台机器一个 32 字节配对密钥，只存在于状态目录的 `config.json`（0600）；可在页面一键轮换，旧链接、旧二维码立即失效，helper 现有 SSE 订阅会关闭。
 - 永久链接把密钥放在 `/dsh/p/` 路径中；所有入口先经过内置网关 Basic Auth，页面与 App 都不在日志中输出密钥。
-- DSH 和网关仅监听 `127.0.0.1`；网关先做 Basic Auth，内置 helper API 再要求 `X-DSH-Mobile-Secret`（兼容 Bearer）。重定向响应带 `Referrer-Policy: no-referrer`。
+- DSH 和网关仅监听 `127.0.0.1`；网关先做 Basic Auth，内置 helper API 再要求 `X-DSH-Mobile-Secret`（兼容 Bearer）。网关不会替客户端注入该头；网关转发给 DSH 时加上 `x-dsh-mobile-via-gateway`，用于禁止公网修改密码和清理。重定向响应带 `Referrer-Policy: no-referrer`。
+- 用户名正确但密码错误达到阈值会临时锁定并写入 `security.auth_attack`；用户名错误只触发扫描告警，不触发全局锁定；限速或熔断会写入 `security.overload`/`security.rate_limited`；大量无关请求写入 `security.scan`。事件通过 helper SSE 广播到 App。
 - App 端密钥用 Android Keystore AES-GCM 加密存放在 `noBackupFilesDir`，卸载即清除。
 
 ## 配置与状态
@@ -465,10 +467,12 @@ Tailscale Serve 的权限准备按系统区分：
 状态目录默认 `~/.dsh-mobile-remote`，可用 `DSH_MOBILE_STATE_DIR` 覆盖：
 
 ```text
-config.json          机器 id、密钥、名称、固定实例、默认实例、实例别名、路径
+config.json          机器 id、密钥、名称、固定实例、默认实例、实例别名、路径、隐藏安全参数
+gateway.json         网关读取的 Basic Auth、允许 Host 和实例路径
+gateway-status.json  网关安全状态（锁定、熔断、并发、拒绝计数；不含凭据和 IP）
 instances/<id>.json  每个 DSH endpoint 的心跳记录（profile + 实际端口）
 serve.json           本插件拥有的 Serve 映射
-events.jsonl         会话/实例事件
+events.jsonl         会话/实例/安全事件
 autostart.json       自启记录
 locks/               跨进程文件锁
 ```
@@ -480,7 +484,11 @@ locks/               跨进程文件锁
 - `session.waiting`：会话等待用户处理，`reason` 为 `question`（回答问题）、`plan`（审阅计划）或 `approval`（授权确认）；
 - `instance.online` / `instance.offline`：实例上下线；
 - `gateway.started`：网关（含 helper）启动；
-- `instance.removed`：未固定实例停止后被清理。
+- `instance.removed`：未固定实例停止后被清理；
+- `security.auth_attack`：密码尝试达到阈值；
+- `security.overload` / `security.rate_limited`：限速或熔断；
+- `security.scan`：大量无关请求或扫描；
+- `security.secret_rotated` / `security.password_changed`：永久入口或密码变更。
 
 ## 已知限制
 
@@ -491,4 +499,6 @@ locks/               跨进程文件锁
 - 网关端口变化时，gateway.json 会重新生成；外部隧道仍指向新的网关端口。
 - 插件卸载不会自动清理 Tailscale 规则和网关配置；请在页面点“清理”或按文档手动移除。
 - 仅面向单用户；网关 Basic Auth 只提供一个共享账号，不提供多用户权限体系。
+- 插件只能做应用层限速和熔断；带宽型 DDoS 需要 Tailscale/Cloudflare/VPS 或运营商处理。
+- 安全阈值是隐藏配置，修改后需要重启 DSH；设置页不提供数值编辑。
 - Android App 只支持 Android；iOS 暂不支持。

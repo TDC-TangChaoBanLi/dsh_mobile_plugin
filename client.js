@@ -28,6 +28,24 @@ window.__ModuleLoader__.load({
       gatewayUser: '用户名',
       gatewayPassword: '新密码（留空则不修改）',
       gatewayPasswordHint: '密码只在首次添加设备时输入一次；App 会加密保存，不需要每次复制。',
+      gatewayLocalOnly: '内置网关的用户名、监听地址和密码只能在本机通过 127.0.0.1/localhost 修改；公网入口只读。',
+      gatewayPasswordLocalOnly: '密码已隐藏：请到服务器本机打开 DSH 设置页修改，或使用 SSH 端口转发。',
+      securityStatusTitle: '安全防护',
+      securityStatusOn: '默认策略已启用',
+      securityStatusOff: '已关闭',
+      securityLocked: '密码尝试锁定中',
+      securityBreaker: '请求熔断中',
+      securityUntil: '解除时间',
+      securityAlertTitle: '安全告警',
+      securityAlertBody: '检测到异常访问。建议先查看网关日志；如果永久入口可能泄露，请立即更换。',
+      securityHiddenHint: '安全阈值是隐藏配置，修改 ~/.dsh-mobile-remote/config.json 的 settings.gateway.security；字段说明见公网暴露安全文档。',
+      securityAlertAuth: '密码被连续尝试',
+      securityAlertOverload: '请求量异常，入口已熔断',
+      securityAlertRate: '请求过于频繁，已开始限速',
+      securityAlertScan: '检测到大量无关请求或扫描',
+      securityAlertRotated: '永久入口已更换',
+      securityAlertPassword: '网关密码已更换',
+      cleanupLocalOnly: '清理操作只能在本机执行。',
       gatewaySave: '保存并重载',
       gatewayProbe: '重新探测',
       gatewayReady: '认证已生效',
@@ -139,9 +157,9 @@ window.__ModuleLoader__.load({
       autostartDisable: '停用',
       autostartUnsupported: '当前平台未实现一键自启。Linux 使用 systemd 用户单元；Windows/macOS 请手动配置。',
       securityTitle: '配对与凭证',
-      regenerate: '重新生成配对密钥',
-      regenerateConfirm: '确认重新生成',
-      regenerateNote: '旧链接与二维码会立即失效，App 需要重新配对。',
+      regenerate: '立即更换永久入口',
+      regenerateConfirm: '确认更换',
+      regenerateNote: '旧链接、旧二维码和旧 App 配对会立即失效；网关密码、域名和现有 DSH 会话不变，需要重新扫码。',
       dangerTitle: '清理',
       removeServe: '移除本插件创建的 Serve 映射',
       cleanup: '清理网关、自启与状态目录',
@@ -162,6 +180,7 @@ window.__ModuleLoader__.load({
       'reason.gateway-missing': '内置网关未启动',
       'reason.gateway-not-running': '内置网关未运行',
       'reason.gateway-auth-bypass': '网关没有执行 Basic Auth',
+      'reason.dsh-not-loopback': 'DSH 没有只监听回环地址',
       'reason.gateway-config-invalid': '网关配置无效',
       'reason.gateway-reload-failed': '网关重启失败',
       'reason.gateway-upstream-error': '网关无法连接 DSH/helper',
@@ -207,6 +226,24 @@ window.__ModuleLoader__.load({
       gatewayUser: 'Username',
       gatewayPassword: 'New password (leave blank to keep)',
       gatewayPasswordHint: 'Enter the password once when adding a device; the app stores it encrypted and reuses it.',
+      gatewayLocalOnly: 'Gateway username, listen address, and password can only be changed on the server via 127.0.0.1/localhost. Public entry is read-only.',
+      gatewayPasswordLocalOnly: 'Password is hidden here. Change it on the server with a loopback address or an SSH port forward.',
+      securityStatusTitle: 'Security',
+      securityStatusOn: 'Default policy enabled',
+      securityStatusOff: 'Disabled',
+      securityLocked: 'Password attempts locked',
+      securityBreaker: 'Requests are being shed',
+      securityUntil: 'Until',
+      securityAlertTitle: 'Security alert',
+      securityAlertBody: 'Abnormal access detected. Check the gateway log; rotate the permanent entry if it may have leaked.',
+      securityHiddenHint: 'Security thresholds are hidden settings. Edit settings.gateway.security in ~/.dsh-mobile-remote/config.json; see the public exposure security document.',
+      securityAlertAuth: 'Password attempts detected',
+      securityAlertOverload: 'Traffic spike; entry is being shed',
+      securityAlertRate: 'Requests are being rate limited',
+      securityAlertScan: 'Many unrelated requests or scanning detected',
+      securityAlertRotated: 'Permanent entry rotated',
+      securityAlertPassword: 'Gateway password changed',
+      cleanupLocalOnly: 'Cleanup can only be performed on the server.',
       gatewaySave: 'Save and reload',
       gatewayProbe: 'Probe again',
       gatewayReady: 'Auth enforced',
@@ -313,9 +350,9 @@ window.__ModuleLoader__.load({
       autostartDisable: 'Disable',
       autostartUnsupported: 'One-click autostart is not implemented on this platform. Linux uses systemd user units; configure Windows/macOS manually.',
       securityTitle: 'Pairing and credentials',
-      regenerate: 'Regenerate pairing secret',
-      regenerateConfirm: 'Confirm regeneration',
-      regenerateNote: 'Old links and QR codes stop working immediately; the app must pair again.',
+      regenerate: 'Rotate permanent entry now',
+      regenerateConfirm: 'Confirm rotation',
+      regenerateNote: 'Old links, QR codes, and app pairings stop working immediately. The gateway password, domain, and existing DSH session do not change; pair again.',
       dangerTitle: 'Cleanup',
       removeServe: 'Remove Serve mappings created by this plugin',
       cleanup: 'Remove gateway, autostart, and state',
@@ -517,6 +554,53 @@ window.__ModuleLoader__.load({
       } catch {
         return new Date(at).toLocaleString();
       }
+    }
+
+    function formatUntil(iso) {
+      if (!iso) return '—';
+      const at = Date.parse(iso);
+      if (!Number.isFinite(at)) return '—';
+      const delta = at - Date.now();
+      if (delta <= 0) return '0s';
+      if (delta < 60000) return `${Math.ceil(delta / 1000)}s`;
+      if (delta < 3600000) return `${Math.ceil(delta / 60000)}m`;
+      return `${Math.ceil(delta / 3600000)}h`;
+    }
+
+    function securityAlertText(type, t) {
+      switch (type) {
+        case 'security.auth_attack': return t('securityAlertAuth');
+        case 'security.overload': return t('securityAlertOverload');
+        case 'security.rate_limited': return t('securityAlertRate');
+        case 'security.scan': return t('securityAlertScan');
+        case 'security.secret_rotated': return t('securityAlertRotated');
+        case 'security.password_changed': return t('securityAlertPassword');
+        default: return type || t('securityAlertTitle');
+      }
+    }
+
+    function SecurityBanner({ state, busy, act, t }) {
+      const alerts = Array.isArray(state.securityAlerts) ? state.securityAlerts : [];
+      const security = state.gateway?.security || {};
+      const locked = security.lockedUntil && Date.parse(security.lockedUntil) > Date.now();
+      const breaker = security.breakerOpenUntil && Date.parse(security.breakerOpenUntil) > Date.now();
+      if (!alerts.length && !locked && !breaker) return null;
+      const latest = alerts[alerts.length - 1] || null;
+      const title = latest ? securityAlertText(latest.type, t) : locked ? t('securityLocked') : t('securityBreaker');
+      return h('section', { className: 'dshmr-card' },
+        h('div', { className: 'dshmr-card-head' },
+          h('div', null,
+            h('h3', { className: 'dshmr-card-title' }, `${t('securityAlertTitle')} · ${title}`),
+            h('p', { className: 'dshmr-card-desc' }, t('securityAlertBody')),
+            latest ? h('p', { className: 'dshmr-hint' }, `${latest.at || ''} · ${latest.reason || ''}`) : null)),
+        h('div', { className: 'dshmr-actions' },
+          h(ConfirmAction, {
+            label: t('regenerate'),
+            confirmLabel: t('regenerateConfirm'),
+            onConfirm: () => act('regenerate-secret'),
+            disabled: Boolean(busy),
+            t,
+          })));
     }
 
     function Badge({ tone, children }) {
@@ -757,6 +841,8 @@ window.__ModuleLoader__.load({
     function GatewayCard({ state, busy, act, t }) {
       const gateway = state.gateway || {};
       const supervisor = gateway.supervisor || {};
+      const security = gateway.security || {};
+      const adminAllowed = gateway.adminAllowed === true;
       const [user, setUser] = useState(gateway.user || 'dsh');
       const [password, setPassword] = useState('');
       const [listen, setListen] = useState(gateway.listen || '127.0.0.1:39770');
@@ -767,47 +853,76 @@ window.__ModuleLoader__.load({
       const save = () => act('save-gateway', { user, password, listen });
       const gatewayError = supervisor.error || gateway.error;
       const logTail = Array.isArray(supervisor.logTail) ? supervisor.logTail : [];
+      const locked = security.lockedUntil && Date.parse(security.lockedUntil) > Date.now();
+      const breaker = security.breakerOpenUntil && Date.parse(security.breakerOpenUntil) > Date.now();
+      const statusTone = locked || breaker ? 'bad' : gateway.ok ? 'ok' : gateway.authConfigured ? 'warn' : 'bad';
+      const statusText = locked
+        ? t('securityLocked')
+        : breaker
+          ? t('securityBreaker')
+          : gateway.ok
+            ? t('gatewayReady')
+            : gateway.authConfigured ? t('gatewayNotReady') : t('gatewayNotConfigured');
       return h(Card, { title: t('gatewayTitle'), description: t('gatewayDesc') },
-        h(Row, { label: t('gatewayStatus') },
-          h(Badge, { tone: gateway.ok ? 'ok' : gateway.authConfigured ? 'warn' : 'bad' },
-            gateway.ok ? t('gatewayReady') : gateway.authConfigured ? t('gatewayNotReady') : t('gatewayNotConfigured'))),
+        h(Row, { label: t('gatewayStatus') }, h(Badge, { tone: statusTone }, statusText)),
         h(Row, { label: t('gatewayListen') }, h('span', { className: 'dshmr-mono' }, gateway.listen || '—')),
         h(Row, { label: t('gatewayConfig') }, h('span', { className: 'dshmr-mono' }, gateway.configPath || '—')),
+        h(Row, { label: t('securityStatusTitle') },
+          h(Badge, { tone: security.enabled === false ? 'warn' : 'ok' },
+            security.enabled === false ? t('securityStatusOff') : t('securityStatusOn'))),
+        gateway.security?.lockedUntil
+          ? h(Row, { label: t('securityUntil') }, formatUntil(gateway.security.lockedUntil))
+          : null,
+        gateway.security?.breakerOpenUntil
+          ? h(Row, { label: t('securityUntil') }, formatUntil(gateway.security.breakerOpenUntil))
+          : null,
         gatewayError
           ? h('div', { className: 'dshmr-alert', style: { marginTop: 8 } },
             h('div', null, t('gatewayErrorTitle')),
             h('div', { className: 'dshmr-hint', style: { marginTop: 4 } }, gatewayError))
           : null,
-        h('div', { className: 'dshmr-link-row', style: { marginTop: 10 } },
-          h('input', {
-            className: 'dshmr-input',
-            value: listen,
-            onChange: (event) => setListen(event.target.value),
-            placeholder: '127.0.0.1:39770',
-          })),
-        h('p', { className: 'dshmr-hint', style: { marginTop: 6 } }, t('gatewayListenHint')),
-        h('div', { className: 'dshmr-link-row', style: { marginTop: 8 } },
-          h('input', {
-            className: 'dshmr-input',
-            value: user,
-            onChange: (event) => setUser(event.target.value),
-            placeholder: t('gatewayUser'),
-          }),
-          h('input', {
-            className: 'dshmr-input',
-            type: 'password',
-            value: password,
-            onChange: (event) => setPassword(event.target.value),
-            placeholder: t('gatewayPassword'),
-          })),
-        h('p', { className: 'dshmr-hint', style: { marginTop: 6 } }, t('gatewayPasswordHint')),
+        adminAllowed
+          ? h('div', null,
+            h('div', { className: 'dshmr-link-row', style: { marginTop: 10 } },
+              h('input', {
+                className: 'dshmr-input',
+                value: listen,
+                onChange: (event) => setListen(event.target.value),
+                placeholder: '127.0.0.1:39770',
+              })),
+            h('p', { className: 'dshmr-hint', style: { marginTop: 6 } }, t('gatewayListenHint')),
+            h('div', { className: 'dshmr-link-row', style: { marginTop: 8 } },
+              h('input', {
+                className: 'dshmr-input',
+                value: user,
+                onChange: (event) => setUser(event.target.value),
+                placeholder: t('gatewayUser'),
+              }),
+              h('input', {
+                className: 'dshmr-input',
+                type: 'password',
+                minLength: 12,
+                maxLength: 256,
+                autoComplete: 'new-password',
+                value: password,
+                onChange: (event) => setPassword(event.target.value),
+                placeholder: t('gatewayPassword'),
+              })),
+            h('p', { className: 'dshmr-hint', style: { marginTop: 6 } }, t('gatewayPasswordHint'))
+          )
+          : h('div', null,
+            h('p', { className: 'dshmr-hint', style: { marginTop: 8 } }, t('gatewayLocalOnly')),
+            h('p', { className: 'dshmr-hint', style: { marginTop: 4 } }, t('gatewayPasswordLocalOnly')),
+            h('p', { className: 'dshmr-hint', style: { marginTop: 4 } }, t('securityHiddenHint'))),
         !gateway.ok && logTail.length
           ? h('div', null,
             h('div', { className: 'dshmr-link-label', style: { marginTop: 10 } }, t('gatewayLog')),
             h('pre', { className: 'dshmr-code', style: { maxHeight: 180, overflowY: 'auto' } }, logTail.join('\n')))
           : null,
         h('div', { className: 'dshmr-actions' },
-          h(Button, { variant: 'primary', onClick: save, disabled: Boolean(busy) }, t('gatewaySave')),
+          adminAllowed
+            ? h(Button, { variant: 'primary', onClick: save, disabled: Boolean(busy) }, t('gatewaySave'))
+            : null,
           h(Button, { onClick: () => act('probe-gateway'), disabled: Boolean(busy) }, t('gatewayProbe'))));
     }
 
@@ -1087,19 +1202,22 @@ window.__ModuleLoader__.load({
           })),
         state.machine?.secretRotatedAt
           ? h('div', { className: 'dshmr-hint', style: { marginTop: 8 } }, `rotated: ${state.machine.secretRotatedAt}`)
-          : null);
+          : null,
+        h('p', { className: 'dshmr-hint', style: { marginTop: 8 } }, t('securityHiddenHint')));
     }
 
     function DangerCard({ state, busy, act, t }) {
+      const adminAllowed = state.gateway?.adminAllowed === true;
       return h(Card, { title: t('dangerTitle') },
         h('p', { className: 'dshmr-hint' }, t('cleanupNote')),
+        adminAllowed ? null : h('p', { className: 'dshmr-hint', style: { color: 'var(--dshmr-danger, #c0392b)' } }, t('cleanupLocalOnly')),
         h('div', { className: 'dshmr-actions' },
           h(Button, { onClick: () => act('remove-serve'), disabled: Boolean(busy) }, t('removeServe')),
           h(ConfirmAction, {
             label: t('cleanup'),
             confirmLabel: t('cleanupConfirm'),
             onConfirm: () => act('cleanup', { confirm: true }),
-            disabled: Boolean(busy),
+            disabled: Boolean(busy) || !adminAllowed,
             variant: 'danger',
             t,
           })));
@@ -1158,6 +1276,7 @@ window.__ModuleLoader__.load({
           h(Button, { onClick: refresh, disabled: state.loading }, state.loading ? t('refreshing') : t('refresh'))),
         state.error ? h('div', { className: 'dshmr-alert' }, `${t('errorPrefix')}${state.error}`) : null,
         state.busy ? h('div', { className: 'dshmr-hint' }, `${t('busy')} (${state.busy})`) : null,
+        h(SecurityBanner, { state: data, busy, act, t }),
         h(SetupCard, { state: data, busy, act, t }),
         h(GatewayCard, { state: data, busy, act, t }),
         h(RoutesCard, { state: data, busy, act, t }),

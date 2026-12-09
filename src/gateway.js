@@ -21,7 +21,7 @@ import {
   normalizePublicOrigin,
   routeOrigin,
 } from './routes.js'
-import { nowIso, redactSecrets, writeJsonAtomic } from './util.js'
+import { nowIso, readJson, redactSecrets, writeJsonAtomic } from './util.js'
 
 export class GatewayManager {
   constructor(options) {
@@ -37,18 +37,37 @@ export class GatewayManager {
     return join(this.state.dir, 'gateway.json')
   }
 
-  /** 写网关进程读取的配置；密码记录里没有明文。 */
-  async writeGatewayConfig(gateway, targets) {
+  /**
+   * 写网关进程读取的配置；密码记录里没有明文。
+   *
+   * @param gateway 待规范化的网关配置。
+   * @param targets 实例路径到 DSH 端口的映射。
+   * @param options.hosts 允许的公开 Host 主机名；为空数组时只允许回环地址。
+   * @returns 配置文件路径。
+   */
+  async writeGatewayConfig(gateway, targets, options = {}) {
     const normalized = normalizeGateway(gateway)
+    const hosts = Array.isArray(options.hosts)
+      ? [...new Set(options.hosts.map(normalizeHostname).filter(Boolean))]
+      : []
     await writeJsonAtomic(this.configPath, {
       v: GATEWAY_CONFIG_VERSION,
+      machineId: this.state.config?.machineId ?? null,
       listen: normalized.listen,
       enabled: normalized.enabled,
       auth: normalized.auth,
+      security: normalized.security,
+      hosts,
       targets,
       updatedAt: nowIso(),
     })
     return this.configPath
+  }
+
+  /** 读取当前 gateway.json 里的允许 Host，供只改密码时保留原值。 */
+  async readConfigHosts() {
+    const current = await readJson(this.configPath, null).catch(() => null)
+    return Array.isArray(current?.hosts) ? current.hosts : []
   }
 
   /** 探测网关：只认 healthz 的 401，200 视为认证漏配。 */
@@ -121,6 +140,7 @@ export class GatewayManager {
       }
       const environment = await this.env.refresh()
       const dnsName = environment?.tailscale?.dnsName ?? null
+      const allowedHosts = collectAllowedHosts(routes, dnsName)
       const errors = []
       const warnings = []
       const instancePorts = {}
@@ -135,7 +155,7 @@ export class GatewayManager {
 
       let probe
       if (gateway.enabled) {
-        await this.writeGatewayConfig(gateway, { instances: pathPorts })
+        await this.writeGatewayConfig(gateway, { instances: pathPorts }, { hosts: allowedHosts })
         try {
           await this.supervisor.ensure()
         } catch (error) {
@@ -220,6 +240,7 @@ export class GatewayManager {
       const plan = {
         available: probe.ok,
         gateway: { ...probe, configPath: this.configPath },
+        hosts: allowedHosts,
         paths: pathResult.paths,
         routes: routePlans,
         primaryRouteId: primary?.id ?? null,
@@ -353,15 +374,16 @@ export class GatewayManager {
   /** 保存网关设置；密码只生成 scrypt 记录，不保存明文。 */
   async setGateway({ listen, user, password }) {
     const current = normalizeGateway(this.state.config?.settings?.gateway)
+    const nextUser = user ? String(user).trim() : current.auth.user
     const nextAuth = password
-      ? { ...current.auth, ...createPasswordRecord(password) }
+      ? { ...current.auth, ...(await createPasswordRecord(password, { username: nextUser })) }
       : current.auth
     const nextGateway = normalizeGateway({
       ...current,
       ...(listen !== undefined ? { listen } : {}),
       auth: {
         ...nextAuth,
-        user: user ? String(user).trim() : current.auth.user,
+        user: nextUser,
       },
     })
     const listenChanged = nextGateway.listen !== current.listen
@@ -379,7 +401,7 @@ export class GatewayManager {
     }
   }
 
-  /** 只更新 gateway.json 的 targets，不重新分配路径。 */
+  /** 只更新 gateway.json 的 targets 和隐藏安全配置，不重新分配路径。 */
   async reconcileForTargets() {
     const config = this.state.config
     const gateway = normalizeGateway(config?.settings?.gateway)
@@ -392,7 +414,8 @@ export class GatewayManager {
       const path = paths[record.id]
       if (path && Number.isInteger(record.dshPort)) instances[path] = record.dshPort
     }
-    await this.writeGatewayConfig(gateway, { instances })
+    const hosts = Array.isArray(this.last?.hosts) ? this.last.hosts : await this.readConfigHosts()
+    await this.writeGatewayConfig(gateway, { instances }, { hosts })
   }
 
   /** 删除所有由本插件写入的 Tailscale 网关规则和旧版独立端口规则。 */
@@ -439,13 +462,49 @@ export class GatewayManager {
       ? (await this.supervisor.logTail(40).catch(() => [])).map((line) => redactSecrets(line))
       : []
     const supervisor = supervisorStatus ? { ...supervisorStatus, logTail } : null
+    const status = await readJson(join(this.state.dir, 'gateway-status.json'), null).catch(() => null)
     return {
-      gateway: { ...probe, configPath: this.configPath, supervisor },
+      gateway: {
+        ...probe,
+        configPath: this.configPath,
+        supervisor,
+        security: status?.security ?? null,
+        securityAt: status?.at ?? null,
+      },
       routes: this.state.config?.settings?.routes ?? [],
       instancePaths: this.state.config?.settings?.instancePaths ?? {},
       primaryRouteId: this.state.config?.settings?.primaryRouteId ?? null,
     }
   }
+}
+
+/** 把 URL 或主机名规范成小写、无尾部点的主机名。 */
+function normalizeHostname(value) {
+  const text = String(value ?? '').trim().toLowerCase().replace(/\.$/, '')
+  if (!text || text.length > 253) return null
+  return text
+}
+
+/**
+ * 从启用的接入方式收集允许的公网 Host。
+ *
+ * @param routes 接入方式数组。
+ * @param dnsName Tailscale 的 tailnet 域名；没有 Tailscale 时为空。
+ * @returns 去重后的主机名数组；空数组表示只允许回环地址。
+ */
+function collectAllowedHosts(routes, dnsName) {
+  const hosts = new Set()
+  for (const route of Array.isArray(routes) ? routes : []) {
+    if (route?.enabled !== true) continue
+    const origin = routeOrigin(route, dnsName)
+    if (!origin) continue
+    try {
+      hosts.add(new URL(origin).hostname.toLowerCase())
+    } catch {
+      // 无效 origin 会被接入状态单独报告。
+    }
+  }
+  return [...hosts]
 }
 
 export function safePublicOrigin(value) {
