@@ -1,19 +1,21 @@
 /**
  * 文件作用：监督插件内置的网关进程。
  *
- * 网关是机器级进程：一台机器只运行一个，多个 DSH 实例共享。启动过程由
- * gateway.lock 串行化；进程号和端口写在 gateway.pid，DSH 重启后可以复用。
+ * 网关是机器级进程：一台机器只运行一个，多个 DSH 实例共享；它同时内置只读
+ * helper，不再启动第二个 helper 进程。启动过程由 gateway.lock 串行化；进程号、
+ * 端口和版本写在 gateway.pid，DSH 重启后可以复用，版本变化时会主动替换旧进程。
  */
 import { spawn } from 'node:child_process'
-import { promises as fs, closeSync, openSync, readFileSync } from 'node:fs'
+import { promises as fs, closeSync, openSync } from 'node:fs'
 import { connect } from 'node:net'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { DEFAULT_GATEWAY_LISTEN } from './constants.js'
+import { DEFAULT_GATEWAY_LISTEN, GATEWAY_VERSION } from './constants.js'
 import { classifyGatewayFailure } from './gateway-errors.js'
+import { isGatewayProcess, isProcessAlive, stopProcess } from './liveness.js'
 import { nowIso, sleep } from './util.js'
 
-const GATEWAY_VERSION = '0.1.0'
+const VERSION = GATEWAY_VERSION
 const LOG_LIMIT = 2 * 1024 * 1024
 
 export class GatewaySupervisor {
@@ -28,6 +30,8 @@ export class GatewaySupervisor {
     this.lastError = null
     this.lastErrorKind = null
     this.restarting = false
+    this.failures = 0
+    this.monitorTimer = null
   }
 
   get logPath() {
@@ -37,9 +41,10 @@ export class GatewaySupervisor {
   async status() {
     return {
       running: this.running,
+      healthy: this.running,
       pid: this.pid,
       port: this.port,
-      version: GATEWAY_VERSION,
+      version: VERSION,
       startedAt: this.startedAt,
       error: this.lastError,
       errorKind: this.lastErrorKind,
@@ -67,20 +72,27 @@ export class GatewaySupervisor {
     await this.state.reloadConfig()
     const saved = await this.state.loadGatewayState()
     if (await this.adopt(saved)) return this.status()
-    if (saved?.pid && isProcessAlive(saved.pid) && isOurGateway(saved.pid)) {
-      for (let attempt = 0; attempt < 12; attempt += 1) {
-        await sleep(250)
-        const latest = await this.state.loadGatewayState()
-        if (latest?.pid === saved.pid && await this.adopt(latest)) return this.status()
-        if (!isProcessAlive(saved.pid)) break
+    if (saved?.pid && isProcessAlive(saved.pid) && isGatewayProcess(saved.pid)) {
+      if (saved.version !== VERSION) {
+        // Older releases run a helper proxy in the gateway. Replace it so the
+        // in-process helper and new gateway.json schema take effect.
+        await stopProcess(saved.pid, isGatewayProcess)
+      } else {
+        for (let attempt = 0; attempt < 12; attempt += 1) {
+          await sleep(250)
+          const latest = await this.state.loadGatewayState()
+          if (latest?.pid === saved.pid && await this.adopt(latest)) return this.status()
+          if (!isProcessAlive(saved.pid)) break
+        }
+        await stopProcess(saved.pid, isGatewayProcess)
       }
-      await stopPid(saved.pid)
     }
     return this.spawnLocked()
   }
 
   async adopt(saved) {
     if (!saved?.port) return false
+    if (saved.version !== VERSION) return false
     if (!(await this.portOpen(saved.port))) return false
     this.running = true
     this.port = saved.port
@@ -88,6 +100,7 @@ export class GatewaySupervisor {
     this.startedAt = saved.startedAt ?? null
     this.lastError = null
     this.lastErrorKind = null
+    this.failures = 0
     return true
   }
 
@@ -107,7 +120,7 @@ export class GatewaySupervisor {
           ...process.env,
           ELECTRON_RUN_AS_NODE: '1',
           DSH_MOBILE_STATE_DIR: this.state.dir,
-          DSH_MOBILE_GATEWAY_VERSION: GATEWAY_VERSION,
+          DSH_MOBILE_GATEWAY_VERSION: VERSION,
         },
       })
     } catch (error) {
@@ -128,7 +141,7 @@ export class GatewaySupervisor {
     const state = await this.waitForState(child.pid)
     if (!state) {
       const exited = !isProcessAlive(child.pid)
-      await stopPid(child.pid)
+      await stopProcess(child.pid, isGatewayProcess)
       const logLines = await this.logSince(logStart)
       const failure = classifyGatewayFailure({ logLines, listen, exited })
       throw this.fail(failure.kind, failure.message)
@@ -139,6 +152,7 @@ export class GatewaySupervisor {
     this.startedAt = state.startedAt ?? nowIso()
     this.lastError = null
     this.lastErrorKind = null
+    this.failures = 0
     return this.status()
   }
 
@@ -171,7 +185,7 @@ export class GatewaySupervisor {
     const deadline = Date.now() + 8000
     while (Date.now() < deadline) {
       const saved = await this.state.loadGatewayState().catch(() => null)
-      if (saved?.pid === pid && Number.isInteger(saved.port) && saved.port > 0) {
+      if (saved?.pid === pid && saved.version === VERSION && Number.isInteger(saved.port) && saved.port > 0) {
         if (await this.portOpen(saved.port)) return saved
       }
       if (!isProcessAlive(pid)) return null
@@ -202,6 +216,37 @@ export class GatewaySupervisor {
     return false
   }
 
+  startMonitor() {
+    if (this.monitorTimer) return
+    this.monitorTimer = setInterval(() => {
+      this.tick().catch((error) => {
+        this.logger.warn?.(`[dsh-mobile] gateway monitor failed: ${String(error)}`)
+      })
+    }, 15000)
+    this.monitorTimer.unref?.()
+  }
+
+  stopMonitor() {
+    if (this.monitorTimer) clearInterval(this.monitorTimer)
+    this.monitorTimer = null
+  }
+
+  async tick() {
+    if (this.restarting) return
+    if (!this.running) {
+      // A disabled gateway must stay stopped even if this DSH stays alive.
+      if (this.state.config?.settings?.gateway?.enabled === false) return
+      await this.ensure()
+      return
+    }
+    if (await this.healthy()) {
+      this.failures = 0
+      return
+    }
+    this.failures += 1
+    if (this.failures >= 3) await this.restart()
+  }
+
   async restart() {
     if (this.restarting) return this.status()
     this.restarting = true
@@ -217,13 +262,14 @@ export class GatewaySupervisor {
   async stop() {
     const saved = await this.state.loadGatewayState()
     const pid = saved?.pid ?? this.pid
-    if (pid) await stopPid(pid)
+    if (pid) await stopProcess(pid, isGatewayProcess)
     this.running = false
     this.pid = null
     this.port = null
     this.startedAt = null
     this.lastError = null
     this.lastErrorKind = null
+    this.failures = 0
     await this.state.clearGatewayState()
     return this.status()
   }
@@ -253,42 +299,5 @@ async function rotateLog(path) {
     if (stat.size > LOG_LIMIT) await fs.rename(path, `${path}.1`)
   } catch {
     // No existing log.
-  }
-}
-
-function isProcessAlive(pid) {
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch {
-    return false
-  }
-}
-
-function isOurGateway(pid) {
-  if (process.platform !== 'linux') return true
-  try {
-    const command = readFileSync(`/proc/${pid}/cmdline`, 'utf8')
-    return command.includes('gateway.mjs') && command.includes('dsh-mobile-remote')
-  } catch {
-    return false
-  }
-}
-
-async function stopPid(pid) {
-  if (!pid || !isProcessAlive(pid) || !isOurGateway(pid)) return
-  try {
-    process.kill(pid, 'SIGTERM')
-  } catch {
-    return
-  }
-  for (let attempt = 0; attempt < 20; attempt += 1) {
-    if (!isProcessAlive(pid)) return
-    await sleep(100)
-  }
-  try {
-    process.kill(pid, 'SIGKILL')
-  } catch {
-    // Already gone.
   }
 }

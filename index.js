@@ -1,7 +1,7 @@
 /**
- * DSH Mobile remote-access plugin: environment detection, Tailscale Serve
- * ownership, per-instance registration, a detached helper, and the Settings
- * page at Settings → DSH Mobile.
+ * DSH Mobile remote-access plugin: environment detection, a single gateway
+ * process that also serves the read-only helper, per-instance registration, and
+ * the Settings page at Settings → DSH Mobile.
  *
  * Host half only; the browser half lives in client.js.
  */
@@ -13,8 +13,9 @@ import { EnvironmentService } from './src/env.js'
 import { SessionTracker } from './src/events.js'
 import { GatewayManager } from './src/gateway.js'
 import { GatewaySupervisor } from './src/gateway-supervisor.js'
-import { HelperSupervisor } from './src/helper-supervisor.js'
-import { InstanceReporter } from './src/instances.js'
+import { detectProfile, InstanceReporter } from './src/instances.js'
+import { migrateLegacyState } from './src/migrate.js'
+import { pruneConfig, reapInstances } from './src/reaper.js'
 import { StateStore } from './src/state.js'
 import { addTrustedHost, liveTrustStatus } from './src/trust.js'
 import { redactSecrets, resolveStateDir } from './src/util.js'
@@ -39,11 +40,23 @@ export async function apply(ctx, config = {}) {
     return
   }
 
+  const profile = detectProfile()
+  const port = ctx.webServer.port
+  const migration = await migrateLegacyState({
+    state,
+    profile,
+    port,
+    pid: process.pid,
+    logger,
+  }).catch((error) => {
+    logger.warn?.(`[dsh-mobile] state migration failed: ${redactSecrets(error?.message ?? error)}`)
+    return null
+  })
+
   const environment = new EnvironmentService({
     tailscaleBin: state.config?.settings?.tailscaleBin ?? null,
     fallbackBin: config.tailscaleBin,
   })
-  const helper = new HelperSupervisor({ state, env: environment, logger })
   const gatewaySupervisor = new GatewaySupervisor({ state, logger })
   const serve = new GatewayManager({ state, env: environment, supervisor: gatewaySupervisor, logger })
   const tracker = new SessionTracker({ ctx, state, logger })
@@ -52,6 +65,9 @@ export async function apply(ctx, config = {}) {
     state,
     env: environment,
     logger,
+    profile,
+    port,
+    id: migration?.currentId,
     metrics: () => tracker.metrics(),
   })
   const autostart = new AutostartManager({ state, env: environment, logger })
@@ -63,11 +79,28 @@ export async function apply(ctx, config = {}) {
     reconcileChain = reconcileChain
       .catch(() => null)
       .then(async () => {
+        await reapInstances({
+          state,
+          currentPid: process.pid,
+          heartbeatMs: state.config?.settings?.heartbeatMs ?? 10000,
+          logger,
+        }).catch((error) => {
+          logger.warn?.(`[dsh-mobile] instance reap failed: ${redactSecrets(error?.message ?? error)}`)
+        })
+        await pruneConfig({
+          state,
+          records: await state.listInstances(),
+          keepIds: [instance.id],
+        }).catch((error) => {
+          logger.warn?.(`[dsh-mobile] config prune failed: ${redactSecrets(error?.message ?? error)}`)
+        })
         const records = await state.listInstances()
-        const helperStatus = await helper.status()
         const result = await serve.reconcile({
-          helperPort: helperStatus.port,
-          instances: records.map((record) => ({ id: record.id, dshPort: record.dshPort })),
+          instances: records.map((record) => ({
+            id: record.id,
+            dshPort: record.dshPort,
+            startedAt: record.startedAt,
+          })),
         })
         await instance.write().catch(() => {})
         return result
@@ -79,12 +112,18 @@ export async function apply(ctx, config = {}) {
     ctx,
     state,
     env: environment,
-    helper,
     serve,
     autostart,
     instance,
     events: tracker,
     reconcile,
+    reap: (options = {}) => reapInstances({
+      state,
+      currentPid: process.pid,
+      heartbeatMs: state.config?.settings?.heartbeatMs ?? 10000,
+      logger,
+      ...options,
+    }),
     discover: discoverOtherInstances,
     logger,
   })
@@ -96,7 +135,7 @@ export async function apply(ctx, config = {}) {
     if (disposed) return
     disposed = true
     if (reconcileTimer) clearInterval(reconcileTimer)
-    helper.stopMonitor()
+    gatewaySupervisor.stopMonitor()
     tracker.detach()
     disposeRoutes()
     void instance.stop().catch(() => {})
@@ -104,13 +143,21 @@ export async function apply(ctx, config = {}) {
 
   try {
     await instance.start()
-    await helper.ensure().catch((error) => {
-      logger.warn?.(`[dsh-mobile] helper unavailable: ${redactSecrets(error?.message ?? error)}`)
-    })
     await reconcile().catch((error) => {
       logger.warn?.(`[dsh-mobile] serve reconcile failed: ${redactSecrets(error?.message ?? error)}`)
     })
-    helper.startMonitor()
+    gatewaySupervisor.startMonitor()
+
+    // Migrate an enabled legacy helper autostart unit to the merged gateway.
+    void (async () => {
+      const saved = await state.loadAutostart().catch(() => null)
+      if (!saved?.helper || saved?.gateway) return
+      const result = await autostart.enableGateway({
+        gatewayPath: gatewaySupervisor.gatewayPath,
+        stateDir: state.dir,
+      })
+      if (!result?.ok) logger.warn?.(`[dsh-mobile] could not migrate helper autostart: ${result?.error ?? 'unknown error'}`)
+    })()
 
     // Make the tailnet authority persistent on first activation so a normal
     // `dsh --profile web` start needs no --trusted-host flag. The edit goes

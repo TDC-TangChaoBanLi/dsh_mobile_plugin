@@ -2,11 +2,14 @@
  * Durable plugin state under the machine-global state directory. Every JSON
  * document is written atomically; instance records use one file per instance so
  * concurrent DSH processes never rewrite each other's record.
+ *
+ * Configuration mutations are serialized with a machine-level lock because
+ * several DSH instances share the same state directory and each one has its own
+ * in-memory copy of config.json.
  */
 import { promises as fs } from 'node:fs'
 import { hostname, homedir } from 'node:os'
 import { join } from 'node:path'
-import { DEFAULT_HELPER_HTTP_PORT } from './constants.js'
 import { defaultGateway, defaultRoutes, normalizeGateway, normalizeRoutes } from './routes.js'
 import {
   appendJsonLine,
@@ -26,6 +29,8 @@ const SERVE_FILE = 'serve.json'
 const HELPER_FILE = 'helper.json'
 const AUTOSTART_FILE = 'autostart.json'
 const EVENTS_FILE = 'events.jsonl'
+const INSTANCE_ID = /^[a-f0-9]{6,64}$/i
+const MAX_ALIASES = 64
 
 export function defaultConfig({ label = hostname() } = {}) {
   return {
@@ -38,12 +43,10 @@ export function defaultConfig({ label = hostname() } = {}) {
     defaultInstanceId: null,
     instanceNames: {},
     instanceOrder: [],
-    ports: {
-      helperHttp: DEFAULT_HELPER_HTTP_PORT,
-      instances: {},
-    },
+    pinnedInstanceIds: [],
+    pinnedInitializedAt: null,
+    instanceAliases: {},
     settings: {
-      autoStartHelper: true,
       heartbeatMs: 10000,
       tailscaleBin: null,
       gateway: defaultGateway(),
@@ -93,7 +96,7 @@ export class StateStore {
     let loaded
     try {
       loaded = await readJson(path)
-    } catch (error) {
+    } catch {
       // Keep the broken document for diagnosis instead of silently losing a
       // pairing secret, then start a fresh one so the plugin still runs.
       const backup = `${path}.corrupt-${Date.now()}`
@@ -118,11 +121,25 @@ export class StateStore {
     return this.config
   }
 
+  /**
+   * Re-read config.json under the machine-level config lock, apply a mutation,
+   * and write it back. This prevents two DSH instances from overwriting each
+   * other's pin/path/name changes.
+   */
+  async mutateConfig(mutator) {
+    return withFileLock(join(this.locksDir, 'config.lock'), 15000, async () => {
+      this._configLoaded = false
+      this.config = null
+      await this.loadConfig()
+      const next = await mutator(structuredClone(this.config))
+      this.config = normalizeConfig(next, defaultConfig({ label: this.label }))
+      await this.saveConfig()
+      return this.config
+    })
+  }
+
   async updateConfig(mutator) {
-    const next = await mutator(structuredClone(this.config))
-    this.config = normalizeConfig(next, defaultConfig({ label: this.label }))
-    await this.saveConfig()
-    return this.config
+    return this.mutateConfig(mutator)
   }
 
   async listInstances() {
@@ -174,26 +191,19 @@ export class StateStore {
     return withFileLock(join(this.locksDir, 'serve.lock'), 20000, fn)
   }
 
-  /**
-   * 让共享同一状态目录的所有 DSH 实例串行启动 helper。
-   * 没有这把锁时，两个实例可能同时选中同一个空闲端口，并在各自的 helper
-   * 公布实际端口之前互相覆盖。
-   */
-  async withHelperLock(fn) {
-    return withFileLock(join(this.locksDir, 'helper.lock'), 30000, fn)
+  /** Serialize startup migration across several DSH instances. */
+  async withMigrationLock(fn) {
+    return withFileLock(join(this.locksDir, 'migrate.lock'), 20000, fn)
   }
 
-  /** 机器级网关进程锁；多个 DSH 实例共享同一个网关。 */
+  /** Machine-level gateway process lock; multiple DSH instances share one gateway. */
   async withGatewayLock(fn) {
     return withFileLock(join(this.locksDir, 'gateway.lock'), 30000, fn)
   }
 
+  /** Legacy helper state, kept so upgrades can stop and remove the old process. */
   async loadHelperState() {
     return readJson(join(this.dir, HELPER_FILE), null)
-  }
-
-  async saveHelperState(value) {
-    return writeJsonAtomic(join(this.dir, HELPER_FILE), value)
   }
 
   async clearHelperState() {
@@ -213,7 +223,7 @@ export class StateStore {
   }
 
   async loadAutostart() {
-    return readJson(join(this.dir, AUTOSTART_FILE), { v: 1, helper: null, instances: {} })
+    return readJson(join(this.dir, AUTOSTART_FILE), { v: 1, gateway: null, helper: null, instances: {} })
   }
 
   async saveAutostart(value) {
@@ -228,7 +238,7 @@ export class StateStore {
       id: event.id ?? randomId(),
       at: event.at ?? nowIso(),
       type: String(event.type),
-      machineId: this.config.machineId,
+      machineId: this.config?.machineId ?? null,
       instanceId: event.instanceId ?? null,
       instanceName: event.instanceName ?? null,
       sessionId: event.sessionId ?? null,
@@ -259,20 +269,6 @@ export class StateStore {
     return events.slice(0, limit)
   }
 
-  async recentEvents(limit = 200) {
-    const lines = await readLines(this.eventsPath, 5 * 1024 * 1024)
-    const events = []
-    for (const line of lines) {
-      try {
-        const event = JSON.parse(line)
-        if (event && typeof event === 'object') events.push(event)
-      } catch {
-        // Skip a partially written line.
-      }
-    }
-    return events.slice(-limit)
-  }
-
   async rotateEventsIfNeeded(maxBytes = 5 * 1024 * 1024) {
     try {
       const stat = await fs.stat(this.eventsPath)
@@ -286,7 +282,7 @@ export class StateStore {
 
   async rotateSecret() {
     const secret = randomSecret()
-    await this.updateConfig((config) => ({
+    await this.mutateConfig((config) => ({
       ...config,
       secret,
       secretRotatedAt: nowIso(),
@@ -304,33 +300,57 @@ export class StateStore {
 
 function normalizeConfig(value, base) {
   if (!value || typeof value !== 'object') return base
-  const ports = value.ports && typeof value.ports === 'object' ? value.ports : {}
-  const settings = value.settings && typeof value.settings === 'object' ? { ...value.settings } : {}
-  for (const key of ['helperBasePath', 'manual', 'preferredHelperHttpsPorts']) delete settings[key]
+  const { ports: _legacyPorts, settings: rawSettings, ...rest } = value
+  const settings = rawSettings && typeof rawSettings === 'object' ? rawSettings : {}
+  const idList = (input) => (Array.isArray(input) ? input.filter((id) => typeof id === 'string' && INSTANCE_ID.test(id)) : [])
+  const instanceNames = {}
+  if (value.instanceNames && typeof value.instanceNames === 'object') {
+    for (const [id, name] of Object.entries(value.instanceNames)) {
+      if (!INSTANCE_ID.test(id) || typeof name !== 'string' || !name.trim()) continue
+      instanceNames[id] = name.trim().slice(0, 80)
+    }
+  }
+  const instancePaths = {}
+  if (settings.instancePaths && typeof settings.instancePaths === 'object') {
+    for (const [id, path] of Object.entries(settings.instancePaths)) {
+      if (!INSTANCE_ID.test(id) || !/^v[1-9][0-9]{0,2}$/.test(String(path))) continue
+      instancePaths[id] = String(path)
+    }
+  }
+  const instanceAliases = {}
+  if (value.instanceAliases && typeof value.instanceAliases === 'object') {
+    for (const [from, to] of Object.entries(value.instanceAliases)) {
+      if (Object.keys(instanceAliases).length >= MAX_ALIASES) break
+      if (!INSTANCE_ID.test(from) || !INSTANCE_ID.test(String(to)) || from === to) continue
+      instanceAliases[from] = String(to)
+    }
+  }
+  const heartbeat = Number(settings.heartbeatMs)
   return {
     ...base,
-    ...value,
+    ...rest,
     v: 1,
     machineId: typeof value.machineId === 'string' && value.machineId ? value.machineId : base.machineId,
     secret: typeof value.secret === 'string' && value.secret.length >= 20 ? value.secret : base.secret,
     label: typeof value.label === 'string' && value.label.trim() ? value.label : base.label,
-    defaultInstanceId: value.defaultInstanceId ?? null,
-    instanceNames: value.instanceNames && typeof value.instanceNames === 'object' ? value.instanceNames : {},
-    instanceOrder: Array.isArray(value.instanceOrder) ? value.instanceOrder.filter((id) => typeof id === 'string') : [],
-    ports: {
-      helperHttp: Number.isInteger(ports.helperHttp) ? ports.helperHttp : base.ports.helperHttp,
-      instances: ports.instances && typeof ports.instances === 'object' ? ports.instances : {},
-    },
+    createdAt: typeof value.createdAt === 'string' ? value.createdAt : base.createdAt,
+    secretRotatedAt: typeof value.secretRotatedAt === 'string' ? value.secretRotatedAt : null,
+    defaultInstanceId: typeof value.defaultInstanceId === 'string' && INSTANCE_ID.test(value.defaultInstanceId)
+      ? value.defaultInstanceId
+      : null,
+    instanceNames,
+    instanceOrder: idList(value.instanceOrder),
+    pinnedInstanceIds: [...new Set(idList(value.pinnedInstanceIds))],
+    pinnedInitializedAt: typeof value.pinnedInitializedAt === 'string' ? value.pinnedInitializedAt : null,
+    instanceAliases,
     settings: {
-      ...base.settings,
-      ...settings,
+      heartbeatMs: Number.isInteger(heartbeat) && heartbeat >= 2000 ? heartbeat : base.settings.heartbeatMs,
+      tailscaleBin: typeof settings.tailscaleBin === 'string' && settings.tailscaleBin.trim()
+        ? settings.tailscaleBin.trim()
+        : null,
       gateway: normalizeGateway(settings.gateway),
       routes: normalizeRoutes(settings.routes),
-      instancePaths: settings.instancePaths && typeof settings.instancePaths === 'object'
-        ? Object.fromEntries(Object.entries(settings.instancePaths).filter(([id, path]) => (
-          /^[a-f0-9]{6,64}$/i.test(id) && /^v[1-9][0-9]{0,2}$/.test(String(path))
-        )))
-        : {},
+      instancePaths,
     },
   }
 }

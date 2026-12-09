@@ -1,8 +1,8 @@
 {
   "name": "dsh-mobile-remote",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
-  "description": "Expose DSH instances through the built-in gateway with Basic Auth, /dsh/vN paths, permanent links, a read-only helper, and a mobile dashboard.",
+  "description": "Expose DSH instances through the built-in gateway with Basic Auth, /dsh/vN paths, permanent links, a built-in read-only helper, pinning, and a mobile dashboard.",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -18,7 +18,6 @@
     "client.js",
     "cordis.patch.yml",
     "src",
-    "helper",
     "gateway",
     "vendor",
     "locale/*.json",
@@ -46,6 +45,6 @@
   },
   "scripts": {
     "test": "node --test test/*.test.mjs",
-    "check": "node --check index.js && node --check client.js && node --check helper/helper.mjs && node --check gateway/gateway.mjs && node --check src/gateway.js && node --check src/gateway-errors.js && node --check src/gateway-supervisor.js && node --check src/routes.js"
+    "check": "node --check index.js && node --check client.js && node --check gateway/gateway.mjs && node --check src/api.js && node --check src/autostart.js && node --check src/helper-app.js && node --check src/liveness.js && node --check src/migrate.js && node --check src/reaper.js && node --check src/gateway.js && node --check src/gateway-errors.js && node --check src/gateway-supervisor.js && node --check src/instances.js && node --check src/routes.js && node --check src/state.js"
   }
 }

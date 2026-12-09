@@ -2,6 +2,9 @@
  * Optional OS autostart. Linux uses systemd user units; unsupported platforms
  * report a clear manual path instead of pretending to succeed. No unit is
  * overwritten unless it carries this plugin's management marker.
+ *
+ * The old dsh-mobile-helper.service is migrated to a gateway unit because the
+ * helper now runs inside the gateway process.
  */
 import { promises as fs } from 'node:fs'
 import { homedir } from 'node:os'
@@ -10,7 +13,8 @@ import { runCommand } from './env.js'
 import { ensureDir } from './util.js'
 
 const MARKER = '# Managed by dsh-mobile-remote'
-const HELPER_UNIT = 'dsh-mobile-helper.service'
+const GATEWAY_UNIT = 'dsh-mobile-gateway.service'
+const LEGACY_HELPER_UNIT = 'dsh-mobile-helper.service'
 
 export class AutostartManager {
   constructor(options) {
@@ -42,7 +46,7 @@ export class AutostartManager {
         supported: false,
         platform: process.platform,
         note: '自动启动目前仅实现 Linux systemd 用户单元；Windows/macOS 请使用生成的命令手动配置。',
-        helper: { unit: HELPER_UNIT, enabled: false, active: false },
+        gateway: { unit: GATEWAY_UNIT, enabled: false, active: false },
         instances: {},
       }
     }
@@ -60,10 +64,15 @@ export class AutostartManager {
       supported: true,
       platform: 'linux-systemd',
       note: null,
-      helper: {
-        unit: HELPER_UNIT,
-        enabled: await this.unitEnabled(HELPER_UNIT),
-        active: await this.unitActive(HELPER_UNIT),
+      gateway: {
+        unit: GATEWAY_UNIT,
+        enabled: await this.unitEnabled(GATEWAY_UNIT),
+        active: await this.unitActive(GATEWAY_UNIT),
+      },
+      legacyHelper: {
+        unit: LEGACY_HELPER_UNIT,
+        enabled: await this.unitEnabled(LEGACY_HELPER_UNIT),
+        active: await this.unitActive(LEGACY_HELPER_UNIT),
       },
       instances,
     }
@@ -79,25 +88,32 @@ export class AutostartManager {
     return result.ok && result.stdout.trim() === 'active'
   }
 
-  async enableHelper({ helperPath, stateDir }) {
+  /**
+   * Enable the single gateway unit (helper included).
+   *
+   * @param options.gatewayPath path to gateway/gateway.mjs.
+   * @param options.stateDir machine state directory.
+   */
+  async enableGateway({ gatewayPath, stateDir }) {
     this.cache = null
     if (process.platform !== 'linux') return this.unsupported()
     await ensureDir(this.systemdDir, 0o700)
-    const unitPath = join(this.systemdDir, HELPER_UNIT)
+    const unitPath = join(this.systemdDir, GATEWAY_UNIT)
     const existing = await readText(unitPath)
     if (existing !== null && !existing.includes(MARKER)) {
-      return { ok: false, error: `${HELPER_UNIT} exists and is not managed by this plugin` }
+      return { ok: false, error: `${GATEWAY_UNIT} exists and is not managed by this plugin` }
     }
     const content = [
       MARKER,
       '[Unit]',
-      'Description=DSH Mobile helper',
+      'Description=DSH Mobile gateway (helper built in)',
       'After=network-online.target',
       '',
       '[Service]',
       'Type=simple',
       `Environment=${systemdQuote(`DSH_MOBILE_STATE_DIR=${stateDir}`)}`,
-      `ExecStart=${systemdArg(process.execPath)} ${systemdArg(helperPath)} --state-dir ${systemdArg(stateDir)}`,
+      'Environment=ELECTRON_RUN_AS_NODE=1',
+      `ExecStart=${systemdArg(process.execPath)} ${systemdArg(gatewayPath)} --state-dir ${systemdArg(stateDir)}`,
       'Restart=on-failure',
       'RestartSec=3',
       '',
@@ -108,22 +124,41 @@ export class AutostartManager {
     await fs.writeFile(unitPath, content, { mode: 0o600 })
     const reload = await this.run('systemctl', ['--user', 'daemon-reload'], { timeout: 10000 })
     if (!reload.ok) return { ok: false, error: reload.stderr || reload.error }
-    const enable = await this.run('systemctl', ['--user', 'enable', '--now', HELPER_UNIT], { timeout: 15000 })
+    const enable = await this.run('systemctl', ['--user', 'enable', '--now', GATEWAY_UNIT], { timeout: 15000 })
     if (!enable.ok) return { ok: false, error: enable.stderr || enable.error }
     const saved = await this.state.loadAutostart()
-    saved.helper = { unit: HELPER_UNIT, enabledAt: new Date().toISOString() }
+    saved.gateway = { unit: GATEWAY_UNIT, enabledAt: new Date().toISOString() }
+    delete saved.helper
     await this.state.saveAutostart(saved)
-    return { ok: true }
+    // The old helper unit cannot coexist with the merged gateway.
+    await this.disableLegacyHelper().catch(() => {})
+    return { ok: true, unit: GATEWAY_UNIT }
   }
 
-  async disableHelper() {
+  async disableGateway() {
     this.cache = null
     if (process.platform !== 'linux') return this.unsupported()
-    const disable = await this.run('systemctl', ['--user', 'disable', '--now', HELPER_UNIT], { timeout: 15000 })
-    await fs.rm(join(this.systemdDir, HELPER_UNIT), { force: true })
-    await this.run('systemctl', ['--user', 'daemon-reload'], { timeout: 10000 })
     const saved = await this.state.loadAutostart()
-    saved.helper = null
+    const unit = saved.gateway?.unit ?? GATEWAY_UNIT
+    const disable = await this.run('systemctl', ['--user', 'disable', '--now', unit], { timeout: 15000 })
+    await fs.rm(join(this.systemdDir, unit), { force: true })
+    await this.run('systemctl', ['--user', 'daemon-reload'], { timeout: 10000 })
+    delete saved.gateway
+    delete saved.helper
+    await this.state.saveAutostart(saved)
+    return { ok: disable.ok || isMissingUnit(disable), error: disable.ok ? null : disable.stderr }
+  }
+
+  /** Remove the pre-merge helper unit if it is still present. */
+  async disableLegacyHelper() {
+    this.cache = null
+    if (process.platform !== 'linux') return { ok: true, skipped: true }
+    const saved = await this.state.loadAutostart()
+    const unit = saved.helper?.unit ?? LEGACY_HELPER_UNIT
+    const disable = await this.run('systemctl', ['--user', 'disable', '--now', unit], { timeout: 15000 })
+    await fs.rm(join(this.systemdDir, unit), { force: true })
+    await this.run('systemctl', ['--user', 'daemon-reload'], { timeout: 10000 })
+    if (saved.helper) delete saved.helper
     await this.state.saveAutostart(saved)
     return { ok: disable.ok || isMissingUnit(disable), error: disable.ok ? null : disable.stderr }
   }
@@ -189,7 +224,8 @@ export class AutostartManager {
   async cleanup() {
     this.cache = null
     if (process.platform !== 'linux') return { ok: true, unsupported: true }
-    await this.disableHelper()
+    await this.disableLegacyHelper().catch(() => {})
+    await this.disableGateway().catch(() => {})
     const saved = await this.state.loadAutostart()
     for (const id of Object.keys(saved.instances ?? {})) await this.disableInstance(id)
     return { ok: true }

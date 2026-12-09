@@ -1,15 +1,17 @@
 /**
  * 文件作用：内置网关 + Tailscale 网关规则的对账逻辑。
  *
- * 网关进程由 GatewaySupervisor 管理，按 /dsh/vN 路径转发并执行 Basic Auth。
- * 本模块负责：
- * - 分配实例路径；
- * - 写 gateway.json（认证、helper 端口、各实例端口）；
+ * 网关进程由 GatewaySupervisor 管理，按 /dsh/vN 路径转发并执行 Basic Auth；
+ * helper 已在网关进程内，不再需要 helper 端口或 targets.helper。本模块负责：
+ * - 只给已固定实例分配对外路由；
+ * - 写 gateway.json（认证、各实例端口）；
  * - 启动/复用网关进程并探测认证是否生效；
  * - 把 Tailscale Serve/Funnel 规则指向网关；
+ * - 清理旧版 helper/实例独立端口规则；
  * - 产出可被 API/实例记录消费的接入计划。
  */
 import { join } from 'node:path'
+import { GATEWAY_CONFIG_VERSION } from './constants.js'
 import { createPasswordRecord, normalizePasswordRecord } from './password.js'
 import {
   assignInstancePaths,
@@ -39,7 +41,7 @@ export class GatewayManager {
   async writeGatewayConfig(gateway, targets) {
     const normalized = normalizeGateway(gateway)
     await writeJsonAtomic(this.configPath, {
-      v: 1,
+      v: GATEWAY_CONFIG_VERSION,
       listen: normalized.listen,
       enabled: normalized.enabled,
       auth: normalized.auth,
@@ -94,7 +96,7 @@ export class GatewayManager {
         result.errorKind = 'gateway-unexpected-status'
         result.error = `网关返回 HTTP ${response.status}`
       }
-    } catch (error) {
+    } catch {
       result.errorKind = 'gateway-not-running'
       result.error = `无法连接 ${gateway.listen}：内置网关没有运行或没有监听这个地址。`
     }
@@ -102,38 +104,38 @@ export class GatewayManager {
   }
 
   /** 对账所有接入方式；返回计划，不直接写实例记录。 */
-  async reconcile({ helperPort, instances }) {
+  async reconcile({ instances }) {
     return this.state.withServeLock(async () => {
       await this.state.reloadConfig()
-      const config = this.state.config
+      let config = this.state.config
       const gateway = normalizeGateway(config?.settings?.gateway)
       const routes = Array.isArray(config?.settings?.routes) ? config.settings.routes : []
-      const pathResult = assignInstancePaths(instances, config?.settings?.instancePaths)
+      const pinnedIds = Array.isArray(config?.pinnedInstanceIds) ? config.pinnedInstanceIds : []
+      const pinned = new Set(pinnedIds)
+      const pathResult = assignInstancePaths(instances, config?.settings?.instancePaths, pinnedIds)
       if (pathResult.changed) {
-        config.settings.instancePaths = pathResult.paths
-        await this.state.saveConfig()
+        config = await this.state.mutateConfig((draft) => ({
+          ...draft,
+          settings: { ...draft.settings, instancePaths: pathResult.paths },
+        }))
       }
       const environment = await this.env.refresh()
       const dnsName = environment?.tailscale?.dnsName ?? null
       const errors = []
       const warnings = []
-      const helper = Number.isInteger(helperPort) && helperPort > 0 ? helperPort : null
-      if (!helper) warnings.push('helper is not running; gateway helper route is pending')
       const instancePorts = {}
       for (const instance of instances) {
         if (Number.isInteger(instance.dshPort) && instance.dshPort > 0) instancePorts[instance.id] = instance.dshPort
       }
+      // Only pinned instances are exposed through the gateway.
       const pathPorts = {}
       for (const [id, path] of Object.entries(pathResult.paths)) {
-        if (instancePorts[id]) pathPorts[path] = instancePorts[id]
+        if (instancePorts[id] && pinned.has(id)) pathPorts[path] = instancePorts[id]
       }
 
       let probe
       if (gateway.enabled) {
-        await this.writeGatewayConfig(gateway, {
-          helper,
-          instances: pathPorts,
-        })
+        await this.writeGatewayConfig(gateway, { instances: pathPorts })
         try {
           await this.supervisor.ensure()
         } catch (error) {
@@ -156,6 +158,7 @@ export class GatewayManager {
       const status = await this.env.serveStatus()
       const mappings = status.mappings ?? []
       if (!status.ok) warnings.push(`tailscale status unavailable: ${status.errorKind ?? 'unknown'}`)
+      const legacyChanged = await this.removeLegacyRules({ owned, mappings, status })
 
       const gatewayPort = Number(gateway.listen.split(':').pop())
       const routePlans = []
@@ -197,15 +200,19 @@ export class GatewayManager {
       }
 
       if (status.ok) await this.state.saveServe({ v: 3, owned, gateway: probe, updatedAt: nowIso() })
+      else if (legacyChanged) warnings.push('legacy serve rules are still present; retry after tailscale is available')
 
       const primaryId = this.pickPrimary(config?.settings?.primaryRouteId, routePlans)
       if (primaryId && primaryId !== config.settings.primaryRouteId) {
-        config.settings.primaryRouteId = primaryId
-        await this.state.saveConfig()
+        config = await this.state.mutateConfig((draft) => ({
+          ...draft,
+          settings: { ...draft.settings, primaryRouteId: primaryId },
+        }))
       }
       const primary = routePlans.find((route) => route.id === primaryId && route.enabled && route.origin) ?? null
       const instanceOrigins = {}
       for (const instance of instances) {
+        if (!pinned.has(instance.id)) continue
         const path = pathResult.paths[instance.id]
         if (primary?.origin) instanceOrigins[instance.id] = instanceOrigin(primary.origin, path)
       }
@@ -231,6 +238,39 @@ export class GatewayManager {
     const usable = routes.filter((route) => route.enabled === true && route.origin)
     if (saved && usable.some((route) => route.id === saved)) return saved
     return usable[0]?.id ?? null
+  }
+
+  /**
+   * 旧版本把 helper 和每个实例分别映射到独立 HTTPS 端口。新版只保留一条
+   * gateway 规则；这里只删除仍由本插件拥有且目标匹配的旧条目。
+   */
+  async removeLegacyRules({ owned, mappings, status }) {
+    let changed = false
+    for (let index = owned.length - 1; index >= 0; index -= 1) {
+      const entry = owned[index]
+      if (entry?.kind !== 'helper' && entry?.kind !== 'instance') continue
+      if (!status?.ok) continue
+      const current = mappings.find((mapping) => mapping.port === entry.httpsPort && mapping.mount === '/')
+      if (!current) {
+        owned.splice(index, 1)
+        changed = true
+        continue
+      }
+      if (current.targetPort !== entry.targetPort) {
+        // Somebody else now owns that port; forget the record without touching it.
+        owned.splice(index, 1)
+        changed = true
+        continue
+      }
+      const result = entry.mode === 'funnel'
+        ? await this.env.removeFunnel(entry.httpsPort)
+        : await this.env.removeServe(entry.httpsPort)
+      if (result.ok) {
+        owned.splice(index, 1)
+        changed = true
+      }
+    }
+    return changed
   }
 
   async ensureRouteRule({ route, gatewayPort, owned, mappings, status }) {
@@ -325,7 +365,7 @@ export class GatewayManager {
       },
     })
     const listenChanged = nextGateway.listen !== current.listen
-    await this.state.updateConfig((config) => ({
+    await this.state.mutateConfig((config) => ({
       ...config,
       settings: { ...config.settings, gateway: nextGateway },
     }))
@@ -345,17 +385,17 @@ export class GatewayManager {
     const gateway = normalizeGateway(config?.settings?.gateway)
     const records = await this.state.listInstances()
     const paths = config?.settings?.instancePaths ?? {}
+    const pinned = new Set(config?.pinnedInstanceIds ?? [])
     const instances = {}
     for (const record of records) {
+      if (!pinned.has(record.id)) continue
       const path = paths[record.id]
       if (path && Number.isInteger(record.dshPort)) instances[path] = record.dshPort
     }
-    const helperState = await this.state.loadHelperState().catch(() => null)
-    const helper = Number.isInteger(helperState?.port) ? helperState.port : null
-    await this.writeGatewayConfig(gateway, { helper, instances })
+    await this.writeGatewayConfig(gateway, { instances })
   }
 
-  /** 删除所有由本插件写入的 Tailscale 网关规则。 */
+  /** 删除所有由本插件写入的 Tailscale 网关规则和旧版独立端口规则。 */
   async removeOwned() {
     return this.state.withServeLock(async () => {
       const serveState = await this.state.loadServe()
@@ -366,7 +406,9 @@ export class GatewayManager {
       const mappings = status.mappings ?? []
       const removed = []
       const skipped = []
-      for (const entry of (serveState.owned ?? []).filter((item) => item.kind === 'gateway')) {
+      const owned = [...(serveState.owned ?? [])]
+      await this.removeLegacyRules({ owned, mappings, status })
+      for (const entry of owned.filter((item) => item.kind === 'gateway')) {
         const current = mappings.find((mapping) => mapping.port === entry.httpsPort && mapping.mount === '/')
         if (!current) {
           skipped.push({ ...entry, reason: 'not-present' })

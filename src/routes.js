@@ -163,17 +163,38 @@ export function normalizeRoutes(value) {
 
 /**
  * 给实例分配稳定的 /dsh/vN 路径。
- * 第一个实例固定拿 v1；其他实例优先复用已保存路径。
+ *
+ * `pinnedIds` 里的第一个存在记录固定拿 v1；其他固定实例优先复用已保存路径，
+ * 未固定实例再按启动时间分配剩余路径。这样即使最早启动的旧记录被回收，v1
+ * 也不会漂移到另一个实例上。
+ *
+ * @param instances 实例记录数组，至少包含 id/startedAt。
+ * @param saved 上一次保存的 id -> path 映射。
+ * @param pinnedIds 固定实例的 id 顺序；第一个固定实例拥有 v1。
+ * @returns `{ paths, changed }`。
  */
-export function assignInstancePaths(instances, saved = {}) {
+export function assignInstancePaths(instances, saved = {}, pinnedIds = []) {
   const ordered = [...instances].sort((a, b) => String(a.startedAt ?? '').localeCompare(String(b.startedAt ?? '')))
   const paths = {}
   const used = new Set()
   if (ordered.length === 0) return { paths, changed: false }
-  const first = ordered[0]
-  paths[first.id] = 'v1'
+
+  const byId = new Map(ordered.map((instance) => [instance.id, instance]))
+  const pinned = []
+  const seen = new Set()
+  for (const id of Array.isArray(pinnedIds) ? pinnedIds : []) {
+    if (!byId.has(id) || seen.has(id)) continue
+    seen.add(id)
+    pinned.push(byId.get(id))
+  }
+  const primary = pinned[0] ?? ordered[0]
+  const unpinned = ordered.filter((instance) => instance.id !== primary.id && !seen.has(instance.id))
+
+  paths[primary.id] = 'v1'
   used.add('v1')
-  for (const instance of ordered.slice(1)) {
+
+  const rest = [...pinned.slice(1), ...unpinned]
+  for (const instance of rest) {
     const candidate = String(saved?.[instance.id] ?? '')
     if (INSTANCE_PATH.test(candidate) && !used.has(candidate)) {
       paths[instance.id] = candidate
@@ -186,6 +207,7 @@ export function assignInstancePaths(instances, saved = {}) {
     used.add(`v${index}`)
   }
   const changed = Object.keys(paths).some((id) => saved?.[id] !== paths[id])
+    || Object.keys(saved ?? {}).some((id) => !(id in paths))
   return { paths, changed }
 }
 

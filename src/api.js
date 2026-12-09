@@ -1,14 +1,16 @@
 /**
  * Authenticated management routes used only by the plugin's Settings page on
  * the DSH origin. Every request passes DSH's Host/Origin and browser-cookie
- * admission first; the helper and Tailscale are the only external systems.
+ * admission first; the gateway and Tailscale are the only external systems.
  */
 import { HELPER_BASE_PATH, TAILSCALE_FUNNEL_PORTS } from './constants.js'
+import { resolveAliasId } from './helper-app.js'
 import { buildLaunchCommand, isTrustConfigured, permanentUrl } from './links.js'
+import { isRecordLive } from './liveness.js'
 import { makeQr } from './qr.js'
 import { normalizeRoute } from './routes.js'
 import { addTrustedHost, liveTrustStatus, trustPatchSnippet } from './trust.js'
-import { redactSecrets, truncate } from './util.js'
+import { nowIso, redactSecrets, truncate } from './util.js'
 
 const STATE_PATH = '/dsh-mobile/api/state'
 const ACTION_PATH = '/dsh-mobile/api/action'
@@ -37,12 +39,12 @@ export class PluginApi {
     this.ctx = deps.ctx
     this.state = deps.state
     this.env = deps.env
-    this.helper = deps.helper
     this.serve = deps.serve
     this.autostart = deps.autostart
     this.instance = deps.instance
     this.events = deps.events
     this.reconcile = deps.reconcile
+    this.reap = deps.reap ?? (async () => [])
     this.discover = deps.discover ?? (async () => [])
     this.logger = deps.logger ?? console
   }
@@ -122,6 +124,7 @@ export class PluginApi {
   async runAction(action, body) {
     switch (action) {
       case 'refresh': {
+        await this.reap()
         await this.env.refresh({ force: true })
         await this.reconcile()
         return { refreshed: true }
@@ -134,7 +137,7 @@ export class PluginApi {
       case 'set-tailscale-bin': {
         const raw = String(body.path ?? '').trim()
         if (raw.length > 4096) throw new Error('Tailscale 路径过长')
-        await this.state.updateConfig((config) => ({
+        await this.state.mutateConfig((config) => ({
           ...config,
           settings: { ...config.settings, tailscaleBin: raw || null },
         }))
@@ -143,21 +146,10 @@ export class PluginApi {
         await this.reconcile()
         return { tailscaleBin: this.env.bin ?? null }
       }
-      case 'restart-helper': {
-        await this.state.updateConfig((config) => ({
-          ...config,
-          settings: { ...config.settings, autoStartHelper: true },
-        }))
-        await this.helper.restart()
-        return { helper: await this.helper.status() }
-      }
-      case 'stop-helper': {
-        await this.state.updateConfig((config) => ({
-          ...config,
-          settings: { ...config.settings, autoStartHelper: false },
-        }))
-        await this.helper.stop()
-        return { helper: await this.helper.status() }
+      case 'restart-gateway': {
+        const status = await this.serve.supervisor.restart()
+        await this.reconcile()
+        return { gateway: status }
       }
       case 'regenerate-secret': {
         await this.state.rotateSecret()
@@ -166,23 +158,57 @@ export class PluginApi {
       case 'rename-machine': {
         const label = String(body.label ?? '').trim()
         if (!label || label.length > 80) throw new Error('机器名称需为 1–80 个字符')
-        await this.state.updateConfig((config) => ({ ...config, label }))
+        await this.state.mutateConfig((config) => ({ ...config, label }))
         return { label }
       }
       case 'rename-instance': {
-        const id = requireId(body.instanceId)
+        const id = await this.canonicalId(body.instanceId)
         const name = String(body.name ?? '').trim()
         if (!name || name.length > 80) throw new Error('实例名称需为 1–80 个字符')
-        await this.state.updateConfig((config) => ({
+        await this.state.mutateConfig((config) => ({
           ...config,
           instanceNames: { ...config.instanceNames, [id]: name },
         }))
         await this.instance.write()
         return { id, name }
       }
+      case 'set-instance-pinned': {
+        const id = await this.canonicalId(body.instanceId)
+        const record = await this.state.getInstance(id)
+        if (!record) throw new Error('未知实例')
+        const pinned = body.pinned !== false
+        await this.state.mutateConfig((config) => {
+          const pins = new Set(config.pinnedInstanceIds ?? [])
+          if (pinned) pins.add(id)
+          else pins.delete(id)
+          return {
+            ...config,
+            pinnedInstanceIds: [...pins],
+            pinnedInitializedAt: config.pinnedInitializedAt ?? nowIso(),
+            defaultInstanceId: !pinned && config.defaultInstanceId === id ? null : config.defaultInstanceId,
+          }
+        })
+        if (!pinned && !isRecordLive(record, { heartbeatMs: this.state.config?.settings?.heartbeatMs })) {
+          await this.removeInstance(id)
+        }
+        await this.reconcile()
+        await this.instance.write()
+        return { id, pinned }
+      }
       case 'set-default-instance': {
-        const id = body.instanceId ? requireId(body.instanceId) : null
-        await this.state.updateConfig((config) => ({ ...config, defaultInstanceId: id }))
+        const id = body.instanceId ? await this.canonicalId(body.instanceId) : null
+        if (id) {
+          const record = await this.state.getInstance(id)
+          if (!record) throw new Error('未知实例')
+          await this.state.mutateConfig((config) => {
+            const pins = new Set(config.pinnedInstanceIds ?? [])
+            pins.add(id)
+            return { ...config, defaultInstanceId: id, pinnedInstanceIds: [...pins] }
+          })
+        } else {
+          await this.state.mutateConfig((config) => ({ ...config, defaultInstanceId: null }))
+        }
+        await this.reconcile()
         return { defaultInstanceId: id }
       }
       case 'save-gateway': {
@@ -221,7 +247,7 @@ export class PluginApi {
           && item.publicOrigin === route.publicOrigin && route.kind === 'external'
         ))
         if (duplicate) throw new Error('这个公网地址已经被另一个入口使用')
-        await this.state.updateConfig((config) => {
+        await this.state.mutateConfig((config) => {
           const routes = Array.isArray(config.settings?.routes) ? [...config.settings.routes] : []
           const index = routes.findIndex((item) => item.id === route.id)
           if (index >= 0) routes[index] = route
@@ -235,7 +261,7 @@ export class PluginApi {
       case 'delete-route': {
         const id = String(body.id ?? '')
         if (id === 'tailscale-serve' || id === 'tailscale-funnel') throw new Error('内置 Tailscale 方式不能删除，只能禁用')
-        await this.state.updateConfig((config) => ({
+        await this.state.mutateConfig((config) => ({
           ...config,
           settings: {
             ...config.settings,
@@ -257,7 +283,7 @@ export class PluginApi {
             if (conflict) throw new Error(`Tailscale 端口 ${route.httpsPort} 已被另一个接入方式使用`)
           }
         }
-        await this.state.updateConfig((config) => ({
+        await this.state.mutateConfig((config) => ({
           ...config,
           settings: {
             ...config.settings,
@@ -274,7 +300,7 @@ export class PluginApi {
         const route = (this.state.config?.settings?.routes ?? []).find((item) => item.id === id)
         if (!route) throw new Error('未知接入方式')
         if (route.enabled !== true) throw new Error('请先启用该接入方式')
-        await this.state.updateConfig((config) => ({
+        await this.state.mutateConfig((config) => ({
           ...config,
           settings: { ...config.settings, primaryRouteId: id },
         }))
@@ -294,9 +320,9 @@ export class PluginApi {
         const target = String(body.target ?? '')
         const host = this.primaryHost()
         if (!host) throw new Error('当前没有可用的公网入口，无法生成可信启动命令')
-        if (target === 'helper') {
-          return await this.autostart.enableHelper({
-            helperPath: this.helper.helperPath,
+        if (target === 'gateway' || target === 'helper') {
+          return await this.autostart.enableGateway({
+            gatewayPath: this.serve.supervisor.gatewayPath,
             stateDir: this.state.dir,
           })
         }
@@ -312,14 +338,13 @@ export class PluginApi {
       }
       case 'disable-autostart': {
         const target = String(body.target ?? '')
-        if (target === 'helper') return await this.autostart.disableHelper()
+        if (target === 'gateway' || target === 'helper') return await this.autostart.disableGateway()
         if (target === 'instance') return await this.autostart.disableInstance(this.instance.id)
         throw new Error('unknown autostart target')
       }
       case 'cleanup': {
         if (body.confirm !== true) throw new Error('cleanup requires confirm=true')
         await this.serve.supervisor?.stop().catch(() => {})
-        await this.helper.stop()
         await this.autostart.cleanup()
         await this.serve.removeOwned().catch(() => {})
         await this.instance.stop()
@@ -329,6 +354,35 @@ export class PluginApi {
       default:
         throw new Error(`unknown action: ${action}`)
     }
+  }
+
+  async canonicalId(value) {
+    const id = requireId(value)
+    const config = await this.state.reloadConfig()
+    return resolveAliasId(id, config)
+  }
+
+  async removeInstance(id) {
+    await this.state.removeInstance(id)
+    await this.state.mutateConfig((config) => {
+      const pins = (config.pinnedInstanceIds ?? []).filter((item) => item !== id)
+      const names = { ...config.instanceNames }
+      const paths = { ...config.settings?.instancePaths }
+      delete names[id]
+      delete paths[id]
+      const aliases = Object.fromEntries(
+        Object.entries(config.instanceAliases ?? {}).filter(([from, target]) => from !== id && target !== id),
+      )
+      return {
+        ...config,
+        pinnedInstanceIds: pins,
+        instanceNames: names,
+        instanceOrder: (config.instanceOrder ?? []).filter((item) => item !== id),
+        instanceAliases: aliases,
+        defaultInstanceId: config.defaultInstanceId === id ? null : config.defaultInstanceId,
+        settings: { ...config.settings, instancePaths: paths },
+      }
+    })
   }
 
   /** 当前主入口的 Host；用于 trusted-host 和自启命令。 */
@@ -344,11 +398,11 @@ export class PluginApi {
 
   async buildState() {
     const environment = await this.env.refresh()
-    const config = this.state.config
+    const config = await this.state.reloadConfig()
     const records = await this.state.listInstances()
-    const helperStatus = await this.helper.status()
-    const helperHealthy = helperStatus.running ? await this.helper.healthy() : false
-    const helperLive = helperHealthy ? await this.fetchHelperStatus(config) : null
+    const pinnedSet = new Set(config?.pinnedInstanceIds ?? [])
+    const heartbeatMs = config?.settings?.heartbeatMs ?? 10000
+    const liveById = new Map(records.map((record) => [record.id, isRecordLive(record, { heartbeatMs })]))
     const gatewaySnapshot = await this.serve.snapshot().catch((error) => ({
       gateway: {
         enabled: false,
@@ -392,7 +446,7 @@ export class PluginApi {
 
     const routes = rawRoutes.map((route) => {
       const base = route.origin ? `${route.origin}${HELPER_BASE_PATH}` : null
-      const instanceLinks = Object.fromEntries(records.map((record) => {
+      const instanceLinks = Object.fromEntries(records.filter((record) => pinnedSet.has(record.id)).map((record) => {
         const value = record.routes?.[route.id] ?? null
         return [record.id, {
           path: pathMap[record.id] ?? record.path ?? null,
@@ -435,11 +489,6 @@ export class PluginApi {
       if (message && !optionalDetails[kind]) optionalDetails[kind] = String(message)
     }
     const externalPrimary = primaryRoute?.kind === 'external'
-    if (!helperStatus.running) {
-      noteReason('helper-not-running', 'helper 没有运行。请在下方“Helper 守护进程”卡片点“重启”；仍失败时查看 helper.log。')
-    } else if (!helperHealthy) {
-      noteReason('helper-unreachable', `helper 在 127.0.0.1:${helperStatus.port ?? '未知端口'} 没有响应。请点“重启”，或查看 helper.log。`)
-    }
     if (gatewaySnapshot.gateway?.errorKind === 'snapshot-failed') {
       noteReason('gateway-config-invalid', `无法读取内置网关状态：${gatewaySnapshot.gateway.error ?? '未知错误'}`)
     } else if (!gatewaySnapshot.gateway?.enabled) {
@@ -484,11 +533,10 @@ export class PluginApi {
       ? buildLaunchCommand({ profile: this.instance.profile, argv: process.argv, host })
       : null
 
-    const helperInstanceById = new Map((helperLive?.instances ?? []).map((item) => [item.id, item]))
     const instances = records.map((record) => {
-      const live = helperInstanceById.get(record.id)
       const path = pathMap[record.id] ?? record.path ?? null
       const permanent = safePermanent(helperBase, record.id)
+      const pinned = pinnedSet.has(record.id)
       const instanceRoutes = routes.map((route) => ({
         routeId: route.id,
         provider: route.provider,
@@ -499,30 +547,36 @@ export class PluginApi {
       }))
       return {
         id: record.id,
+        key: record.key ?? `${record.profile}:${record.dshPort}`,
         name: config?.instanceNames?.[record.id] ?? record.name ?? record.id,
         current: record.id === this.instance.id,
+        pinned,
         profile: record.profile,
         cwd: record.cwd,
         pid: record.pid,
-        online: live ? live.online : record.state === 'running',
+        online: liveById.get(record.id) === true,
         state: record.state,
-        activeSessions: live?.activeSessions ?? record.sessions?.activeSessions ?? 0,
-        liveSessions: live?.liveSessions ?? record.sessions?.liveSessions ?? 0,
-        lastActivityAt: live?.lastActivityAt ?? record.sessions?.lastActivityAt ?? null,
+        activeSessions: liveById.get(record.id) ? (record.sessions?.activeSessions ?? 0) : 0,
+        liveSessions: liveById.get(record.id) ? (record.sessions?.liveSessions ?? 0) : 0,
+        lastActivityAt: record.sessions?.lastActivityAt ?? null,
         dshPort: record.dshPort,
         path,
         httpsPort: null,
         origin: primaryOrigin,
-        accessUrl: record.accessUrl ?? null,
+        accessUrl: pinned ? record.accessUrl ?? null : null,
         accessError: record.accessError ?? null,
-        permanentUrl: permanent,
+        permanentUrl: pinned ? permanent : null,
         routes: instanceRoutes,
-        serve: { configured: Boolean(record.accessUrl), error: record.accessError ?? null, targetPort: record.dshPort },
+        serve: { configured: Boolean(pinned && record.accessUrl), error: record.accessError ?? null, targetPort: record.dshPort },
         qr: {
-          permanent: permanent ? safeQr(permanent) : null,
-          direct: record.accessUrl ? safeQr(record.accessUrl) : null,
+          permanent: pinned && permanent ? safeQr(permanent) : null,
+          direct: pinned && record.accessUrl ? safeQr(record.accessUrl) : null,
         },
       }
+    }).sort((a, b) => {
+      const pinnedDelta = Number(b.pinned) - Number(a.pinned)
+      if (pinnedDelta) return pinnedDelta
+      return String(a.name).localeCompare(String(b.name))
     })
 
     const foreign = await this.discover({ selfPort: this.ctx.webServer.port }).catch(() => [])
@@ -531,13 +585,20 @@ export class PluginApi {
       .filter((item) => item.port && !knownPorts.has(item.port) && item.port !== this.ctx.webServer.port)
       .map((item) => ({ ...item, pluginInstalled: false }))
 
+    const supervisor = gatewaySnapshot.gateway?.supervisor
     const helperInfo = {
-      ...helperStatus,
-      healthy: helperHealthy,
-      httpsPort: null,
+      running: gatewaySnapshot.gateway?.running === true,
+      healthy: gatewaySnapshot.gateway?.ok === true,
+      pid: supervisor?.pid ?? null,
+      port: gatewaySnapshot.gateway?.listen ?? null,
+      version: supervisor?.version ?? null,
+      startedAt: supervisor?.startedAt ?? null,
+      error: gatewaySnapshot.gateway?.error ?? supervisor?.error ?? null,
+      integrated: true,
+      autoStart: false,
       origin: helperBase,
       basePath: HELPER_BASE_PATH,
-      logTail: (await this.helper.logTail(60)).map((line) => redactSecrets(truncate(line, 400))),
+      logTail: (supervisor?.logTail ?? []).map((line) => redactSecrets(truncate(line, 400))),
     }
 
     return {
@@ -556,6 +617,8 @@ export class PluginApi {
         label: config?.label ?? null,
         secretRotatedAt: config?.secretRotatedAt ?? null,
         defaultInstanceId: config?.defaultInstanceId ?? null,
+        pinnedInstanceIds: config?.pinnedInstanceIds ?? [],
+        pinnedInitializedAt: config?.pinnedInitializedAt ?? null,
         tailnetHost: host,
         stateDir: this.state.displayDir(),
       },
@@ -581,23 +644,9 @@ export class PluginApi {
         supported: false,
         platform: process.platform,
         note: String(error?.message ?? error),
-        helper: null,
+        gateway: null,
         instances: {},
       })),
-    }
-  }
-
-  async fetchHelperStatus(config) {
-    if (!this.helper.port || !config?.secret) return null
-    try {
-      const response = await fetch(`http://127.0.0.1:${this.helper.port}/v1/status`, {
-        headers: { authorization: `Bearer ${config.secret}` },
-        signal: AbortSignal.timeout(2500),
-      })
-      if (!response.ok) return null
-      return await response.json()
-    } catch {
-      return null
     }
   }
 }

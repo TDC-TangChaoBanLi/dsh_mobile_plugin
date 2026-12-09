@@ -22,6 +22,8 @@ async function fixture({ password = 'correct horse battery staple', fetchStatus 
   await state.init()
   await state.updateConfig((config) => ({
     ...config,
+    pinnedInstanceIds: ['aaa111', 'bbb222'],
+    pinnedInitializedAt: new Date().toISOString(),
     settings: {
       ...config.settings,
       gateway: password ? gatewayWithPassword(password) : normalizeGateway({ ...defaultGateway(), auth: { user: 'dsh' } }),
@@ -78,7 +80,6 @@ test('reconciles one Tailscale gateway rule and writes targets', async () => {
   const ctx = await fixture()
   try {
     const plan = await ctx.manager.reconcile({
-      helperPort: 39765,
       instances: [
         { id: 'aaa111', startedAt: '2026-01-01T00:00:00Z', dshPort: 3080 },
         { id: 'bbb222', startedAt: '2026-01-02T00:00:00Z', dshPort: 3081 },
@@ -95,7 +96,8 @@ test('reconciles one Tailscale gateway rule and writes targets', async () => {
     const gatewayConfig = JSON.parse(await readFile(join(ctx.dir, 'gateway.json'), 'utf8'))
     assert.equal(gatewayConfig.listen, '127.0.0.1:39770')
     assert.deepEqual(gatewayConfig.targets.instances, { v1: 3080, v2: 3081 })
-    assert.equal(gatewayConfig.targets.helper, 39765)
+    assert.equal(gatewayConfig.v, 2)
+    assert.equal(gatewayConfig.targets.helper, undefined)
   } finally {
     await rm(ctx.dir, { recursive: true, force: true })
   }
@@ -105,7 +107,6 @@ test('does not write Tailscale rules when auth is missing or bypassed', async ()
   const ctx = await fixture({ password: null })
   try {
     const plan = await ctx.manager.reconcile({
-      helperPort: 39765,
       instances: [{ id: 'aaa111', startedAt: '2026-01-01T00:00:00Z', dshPort: 3080 }],
     })
     assert.equal(plan.available, false)
@@ -125,7 +126,6 @@ test('keeps a classified gateway startup failure in the plan', async () => {
       throw error
     }
     const plan = await ctx.manager.reconcile({
-      helperPort: 39765,
       instances: [{ id: 'aaa111', startedAt: '2026-01-01T00:00:00Z', dshPort: 3080 }],
     })
     const failure = plan.errors.find((error) => error.kind === 'gateway-port-in-use')
@@ -149,7 +149,6 @@ test('funnel route uses the funnel command and the same gateway port', async () 
       },
     }))
     const plan = await ctx.manager.reconcile({
-      helperPort: 39765,
       instances: [{ id: 'aaa111', startedAt: '2026-01-01T00:00:00Z', dshPort: 3080 }],
     })
     assert.equal(plan.available, true)
@@ -174,6 +173,41 @@ test('setGateway hashes the password and restarts on listen change', async () =>
     assert.equal(saved.auth.user, 'owner')
     assert.equal(saved.auth.hash.length > 20, true)
     assert.equal(JSON.stringify(saved).includes('another strong password'), false)
+  } finally {
+    await rm(ctx.dir, { recursive: true, force: true })
+  }
+})
+
+test('removes legacy helper and per-instance Tailscale mappings', async () => {
+  const ctx = await fixture()
+  try {
+    await ctx.state.saveServe({
+      v: 1,
+      owned: [
+        { kind: 'helper', key: 'helper', httpsPort: 20000, targetPort: 39765 },
+        { kind: 'instance', key: 'aaa111', httpsPort: 10000, targetPort: 3080 },
+        { kind: 'instance', key: 'bbb222', httpsPort: 20001, targetPort: 3081 },
+      ],
+    })
+    ctx.env.serveStatus = async () => ({
+      ok: true,
+      error: null,
+      errorKind: null,
+      mappings: [
+        { port: 20000, mount: '/', targetPort: 39765, funnel: false },
+        { port: 10000, mount: '/', targetPort: 3080, funnel: false },
+        { port: 20001, mount: '/', targetPort: 3081, funnel: false },
+      ],
+    })
+    await ctx.manager.reconcile({
+      instances: [
+        { id: 'aaa111', startedAt: '2026-01-01T00:00:00Z', dshPort: 3080 },
+        { id: 'bbb222', startedAt: '2026-01-02T00:00:00Z', dshPort: 3081 },
+      ],
+    })
+    assert.deepEqual(ctx.removed.sort(), [10000, 20000, 20001])
+    const serve = await ctx.state.loadServe()
+    assert.equal(serve.owned.some((entry) => entry.kind === 'helper' || entry.kind === 'instance'), false)
   } finally {
     await rm(ctx.dir, { recursive: true, force: true })
   }
