@@ -1,6 +1,6 @@
 # dsh-mobile-remote
 
-DSH bundle：把本机 DSH 实例通过本地内置网关发布到 Tailscale 或公网，提供 Basic Auth、`/dsh/vN` 路径、永久入口、二维码、只读 helper 和事件流。
+DSH bundle：把本机 DSH 实例通过本地内置网关发布到 Tailscale 或公网，提供 Basic Auth、`/dsh/vN` 路径、永久入口、二维码、内置只读 helper、实例固定和事件流。
 
 ## 安装
 
@@ -46,7 +46,7 @@ DSH 每次启动都会生成新的进程 token。插件不会把 token 固定下
 
 - 直达链接包含当前 token，形如 `https://<入口>/dsh/v1/?token=<token>`，DSH 重启后失效。
 - 永久入口形如 `https://<入口>/dsh/p/<配对密钥>/`，本身不包含 DSH token。
-- helper 收到永久入口请求时，读取 `instances/<id>.json` 中最新的 token URL，再返回 302。
+- 网关内置的 helper 收到永久入口请求时，读取 `instances/<id>.json` 中最新的 token URL，再返回 302。
 - 插件按 `settings.heartbeatMs`（默认 10 秒）刷新实例记录，因此 DSH 重启后永久入口会在下一次心跳后恢复。
 
 永久入口里固定的是每台机器的配对密钥，不是 DSH token。它相当于一把 bearer 凭据，应当按密码对待；泄露后在页面轮换密钥即可让所有旧链接失效。
@@ -59,6 +59,12 @@ DSH 每次启动都会生成新的进程 token。插件不会把 token 固定下
 - <https://github.com/TDC-TangChaoBanLi/dsh_mobile_web/blob/main/docs/install.md>
 - <https://github.com/TDC-TangChaoBanLi/dsh_mobile_web/blob/main/docs/access-and-token.md>
 - Android App 源码：<https://github.com/TDC-TangChaoBanLi/dsh_mobile_app>
+
+## 实例固定
+
+- 第一个登记的实例会自动固定；固定状态保存在 `config.json` 的 `pinnedInstanceIds`。
+- 设置页可以固定/取消固定。未固定实例不会出现在 App 和外部入口；停止后记录会自动清理。
+- 固定实例停止后保留为离线记录；永久入口仍可用，重新启动后自动恢复。
 
 ## 开发
 
@@ -73,10 +79,10 @@ node --check index.js
 
 | 路径 | 作用 |
 | --- | --- |
-| `index.js` | Host 入口：状态、helper、网关、事件、路由 |
-| `src/` | 环境探测、状态、链接、QR、内置网关、路由、自启、发现 |
-| `helper/helper.mjs` | 独立只读 helper 进程 |
-| `gateway/gateway.mjs` | 内置单端口网关进程 |
+| `index.js` | Host 入口：状态、迁移、网关、事件、路由 |
+| `src/` | 环境探测、状态、链接、QR、内置网关、内置 helper、存活回收、迁移、路由、自启、发现 |
+| `src/helper-app.js` | 网关进程内的只读 helper（状态、token、SSE、永久入口） |
+| `gateway/gateway.mjs` | 内置单端口网关进程，同时提供 `/dsh/p` helper |
 | `client.js` | Settings 页面的浏览器模块 |
 | `locale/` | 插件标题/说明/详情元数据 |
 | `docs/DETAIL.md` | 功能、安全、限制与排障 |

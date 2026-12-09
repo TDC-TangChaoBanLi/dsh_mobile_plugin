@@ -1,36 +1,90 @@
 import assert from 'node:assert/strict'
-import { createServer } from 'node:net'
+import { createServer as createHttpServer } from 'node:http'
+import { createServer as createNetServer } from 'node:net'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { createHelper } from '../helper/helper.mjs'
+import { createHelperApp } from '../src/helper-app.js'
 import { StateStore } from '../src/state.js'
+
+async function startHelper(stateDir) {
+  const app = createHelperApp({ stateDir, logger: { warn() {} } })
+  const server = createHttpServer((req, res) => {
+    app.handle(req, res).catch((error) => {
+      res.writeHead(500)
+      res.end(String(error?.stack ?? error))
+    })
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  return {
+    app,
+    server,
+    base: `http://127.0.0.1:${server.address().port}`,
+    close: async () => {
+      await app.close()
+      await new Promise((resolve) => server.close(resolve))
+    },
+  }
+}
 
 async function setup() {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-mobile-helper-'))
   const state = new StateStore({ dir, home: tmpdir(), label: 'helper-test' })
   await state.init()
-  const probe = createServer((socket) => socket.end())
+  const probe = createNetServer((socket) => socket.end())
   await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve))
   const dshPort = probe.address().port
-  const instance = {
-    id: 'abc123def456',
+  const pinnedId = 'abc123def456'
+  const unpinnedId = 'fff123def456'
+  const route = {
+    origin: 'https://host.tailnet.ts.net:8443',
+    accessUrl: 'https://host.tailnet.ts.net:8443/dsh/v1/?token=secret-token',
+    permanentUrl: null,
+    error: null,
+  }
+  await state.saveInstance({
+    id: pinnedId,
+    key: 'web:8443',
     name: 'web · demo',
     dshPort,
-    httpsPort: 8443,
     state: 'running',
-    accessUrl: 'https://host.tailnet.ts.net:8443/?token=secret-token',
+    accessUrl: route.accessUrl,
+    routes: { tailscale: route },
+    primaryRouteId: 'tailscale',
     sessions: { activeSessions: 1, liveSessions: 2, lastActivityAt: new Date().toISOString() },
     tailnetHost: 'host.tailnet.ts.net',
-  }
-  await state.saveInstance(instance)
-  const helper = await createHelper({ stateDir: dir, port: 0 })
+  })
+  await state.saveInstance({
+    id: unpinnedId,
+    key: 'web:9443',
+    name: 'web · hidden',
+    dshPort,
+    state: 'running',
+    accessUrl: 'https://host.tailnet.ts.net:9443/dsh/v1/?token=hidden',
+  })
+  await state.mutateConfig((config) => ({
+    ...config,
+    pinnedInstanceIds: [pinnedId],
+    pinnedInitializedAt: new Date().toISOString(),
+    instancePaths: { [pinnedId]: 'v1', [unpinnedId]: 'v2' },
+    settings: {
+      ...config.settings,
+      routes: [{
+        id: 'tailscale', kind: 'tailscale', provider: 'tailscale-serve', label: 'Tailscale',
+        enabled: true, httpsPort: 56670, publicOrigin: null,
+      }],
+      primaryRouteId: 'tailscale',
+    },
+  }))
+  const helper = await startHelper(dir)
   return {
     dir,
     state,
     helper,
     dshPort,
+    pinnedId,
+    unpinnedId,
     close: async () => {
       await helper.close()
       await new Promise((resolve) => probe.close(resolve))
@@ -39,9 +93,9 @@ async function setup() {
   }
 }
 
-test('exposes health, status, auth, redirects and events', async () => {
+test('exposes health, pinned status, auth, redirects and events', async () => {
   const ctx = await setup()
-  const base = `http://127.0.0.1:${ctx.helper.port}`
+  const base = ctx.helper.base
   try {
     const health = await fetch(`${base}/healthz`)
     assert.equal(health.status, 200)
@@ -58,58 +112,56 @@ test('exposes health, status, auth, redirects and events', async () => {
     assert.equal(status.v, 1)
     assert.equal(status.machine.id, ctx.state.config.machineId)
     assert.equal(status.instances.length, 1)
+    assert.equal(status.instances[0].id, ctx.pinnedId)
+    assert.equal(status.instances[0].pinned, true)
     assert.equal(status.instances[0].online, true)
     assert.equal(status.instances[0].activeSessions, 1)
     assert.match(status.instances[0].permanentUrl, /\/dsh\/p\/[A-Za-z0-9_-]+\/i\/abc123def456$/)
+    assert.equal(status.counts.instances, 1)
 
     const redirect = await fetch(`${base}/dsh/p/${ctx.state.config.secret}/`, { redirect: 'manual' })
     assert.equal(redirect.status, 302)
-    assert.equal(redirect.headers.get('location'), 'https://host.tailnet.ts.net:8443/?token=secret-token')
+    assert.equal(redirect.headers.get('location'), 'https://host.tailnet.ts.net:8443/dsh/v1/?token=secret-token')
     assert.equal(redirect.headers.get('referrer-policy'), 'no-referrer')
+
+    const hidden = await fetch(`${base}/dsh/p/${ctx.state.config.secret}/i/${ctx.unpinnedId}`, { redirect: 'manual' })
+    assert.equal(hidden.status, 404)
+    const hiddenToken = await fetch(`${base}/dsh/p/v1/instances/${ctx.unpinnedId}/token`, {
+      headers: { authorization: `Bearer ${ctx.state.config.secret}` },
+    })
+    assert.equal(hiddenToken.status, 404)
 
     const wrong = await fetch(`${base}/dsh/p/${'x'.repeat(43)}/`, { redirect: 'manual' })
     assert.equal(wrong.status, 404)
 
-    const oldPath = await fetch(`${base}/p/${ctx.state.config.secret}/`, { redirect: 'manual' })
-    assert.equal(oldPath.status, 404)
-
     await ctx.state.appendEvent({
       type: 'session.completed',
-      instanceId: 'abc123def456',
+      instanceId: ctx.pinnedId,
       instanceName: 'web · demo',
       sessionId: 's1',
+      reason: 'completed',
+    })
+    await ctx.state.appendEvent({
+      type: 'session.completed',
+      instanceId: ctx.unpinnedId,
+      instanceName: 'web · hidden',
+      sessionId: 's2',
       reason: 'completed',
     })
     const events = await (await fetch(`${base}/v1/events`, {
       headers: { authorization: `Bearer ${ctx.state.config.secret}` },
     })).json()
     assert.equal(events.v, 1)
-    assert.equal(events.events.some((event) => event.type === 'session.completed'), true)
+    assert.equal(events.events.some((event) => event.sessionId === 's1'), true)
+    assert.equal(events.events.some((event) => event.sessionId === 's2'), false)
   } finally {
     await ctx.close()
   }
 })
 
-test('falls back to a free port when the preferred port is occupied', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'dsh-mobile-helper-port-'))
-  const blocker = createServer((socket) => socket.end())
-  await new Promise((resolve) => blocker.listen(0, '127.0.0.1', resolve))
-  const occupied = blocker.address().port
-  const helper = await createHelper({ stateDir: dir, port: occupied, logger: { warn() {} } })
-  try {
-    assert.notEqual(helper.port, occupied)
-    const health = await fetch(`http://127.0.0.1:${helper.port}/healthz`)
-    assert.equal(health.status, 200)
-  } finally {
-    await helper.close()
-    await new Promise((resolve) => blocker.close(resolve))
-    await rm(dir, { recursive: true, force: true })
-  }
-})
-
 test('streams SSE and enforces secret rotation', async () => {
   const ctx = await setup()
-  const base = `http://127.0.0.1:${ctx.helper.port}`
+  const base = ctx.helper.base
   const controller = new AbortController()
   try {
     const response = await fetch(`${base}/v1/stream`, {
@@ -138,16 +190,22 @@ test('streams SSE and enforces secret rotation', async () => {
   }
 })
 
-test('serves under /dsh/p with custom secret header and route links', async () => {
+test('resolves aliases and serves under /dsh/p with a custom secret header', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'dsh-mobile-helper-base-'))
-  const probe = createServer((socket) => socket.end())
+  const probe = createNetServer((socket) => socket.end())
   await new Promise((resolve) => probe.listen(0, '127.0.0.1', resolve))
   const dshPort = probe.address().port
   const state = new StateStore({ dir, home: tmpdir(), label: 'helper-base' })
   await state.init()
   const secret = state.config.secret
-  await state.updateConfig((config) => ({
+  const id = 'abc123def456'
+  const alias = '999999999999'
+  await state.mutateConfig((config) => ({
     ...config,
+    pinnedInstanceIds: [id],
+    pinnedInitializedAt: new Date().toISOString(),
+    instanceAliases: { [alias]: id },
+    instancePaths: { [id]: 'v1' },
     settings: {
       ...config.settings,
       routes: [{
@@ -162,8 +220,9 @@ test('serves under /dsh/p with custom secret header and route links', async () =
       primaryRouteId: 'cf',
     },
   }))
-  const instance = {
-    id: 'abc123def456',
+  await state.saveInstance({
+    id,
+    key: 'web:8443',
     name: 'web',
     dshPort,
     path: 'v1',
@@ -180,10 +239,9 @@ test('serves under /dsh/p with custom secret header and route links', async () =
     primaryRouteId: 'cf',
     helperBase: 'https://dsh.example.com/dsh/p',
     sessions: { activeSessions: 0, liveSessions: 0, lastActivityAt: null },
-  }
-  await state.saveInstance(instance)
-  const helper = await createHelper({ stateDir: dir, port: 0 })
-  const base = `http://127.0.0.1:${helper.port}`
+  })
+  const helper = await startHelper(dir)
+  const base = helper.base
   try {
     assert.equal((await fetch(`${base}/dsh/p/healthz`)).status, 200)
     assert.equal((await fetch(`${base}/dsh/p/v1/status`)).status, 401)
@@ -198,7 +256,9 @@ test('serves under /dsh/p with custom secret header and route links', async () =
     const redirect = await fetch(`${base}/dsh/p/${secret}/`, { redirect: 'manual' })
     assert.equal(redirect.status, 302)
     assert.equal(redirect.headers.get('location'), 'https://dsh.example.com/dsh/v1/?token=t')
-    const token = await (await fetch(`${base}/dsh/p/v1/instances/abc123def456/token?route=cf`, {
+    const aliased = await fetch(`${base}/dsh/p/${secret}/i/${alias}`, { redirect: 'manual' })
+    assert.equal(aliased.status, 302)
+    const token = await (await fetch(`${base}/dsh/p/v1/instances/${alias}/token?route=cf`, {
       headers: { 'x-dsh-mobile-secret': secret },
     })).json()
     assert.equal(token.url, 'https://dsh.example.com/dsh/v1/?token=t')

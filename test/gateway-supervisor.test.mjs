@@ -43,3 +43,16 @@ test('classifies a child process that exits on a busy port', async () => {
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('does not adopt a gateway.pid from an older gateway version', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-mobile-gateway-version-'))
+  try {
+    const state = new StateStore({ dir, home: tmpdir(), label: 'supervisor-test' })
+    await state.init()
+    const supervisor = new GatewaySupervisor({ state, logger: { warn() {}, error() {} } })
+    assert.equal(await supervisor.adopt({ port: 39770, pid: 1, version: '0.1.0' }), false)
+    assert.equal(await supervisor.adopt({ port: 65533, pid: 1, version: '0.4.0' }), false)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

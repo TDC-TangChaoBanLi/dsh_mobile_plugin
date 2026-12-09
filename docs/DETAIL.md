@@ -1,6 +1,6 @@
 # DSH 移动端远程访问
 
-把电脑上的 DSH 实例通过本地内置网关发布给手机浏览器和 Android App。默认走 Tailscale 内网，也可以让网关对接 Tailscale Funnel、Cloudflare Tunnel、TryCloudflare 或 frp。插件负责分配实例路径、生成 gateway.json、写 Tailscale 规则、生成永久入口和二维码；helper 独立运行，负责永久入口跳转、状态和事件；App 负责配对、多入口切换和通知。
+把电脑上的 DSH 实例通过本地内置网关发布给手机浏览器和 Android App。默认走 Tailscale 内网，也可以让网关对接 Tailscale Funnel、Cloudflare Tunnel、TryCloudflare 或 frp。插件负责分配实例路径、生成 gateway.json、写 Tailscale 规则、生成永久入口和二维码；helper 内置在网关进程里，负责永久入口跳转、状态和事件；App 负责配对、多入口切换和通知。
 
 ## 仓库与下载
 
@@ -21,15 +21,14 @@ github:TDC-TangChaoBanLi/dsh_mobile_plugin
 
 ## 原理
 
-可以记成：**1 个内置网关 + 1 个 helper + 1 个 DSH**。DSH 和 helper 只监听回环地址，手机通过 Tailscale 或公网入口先到网关，再由网关按 `/dsh/vN` 路径转发。
+可以记成：**1 个内置网关（内含 helper）+ N 个 DSH**。DSH 和网关只监听回环地址，手机通过 Tailscale 或公网入口先到网关，再由网关按 `/dsh/vN` 路径转发；helper 不再单独监听端口。
 
 ### 端口与路径
 
 | 名称 | 默认值 | 监听位置 | 手机能否直接访问 | 作用 |
 | --- | --- | --- | --- | --- |
 | `p_dsh` | 3080 | 电脑回环地址 | 否 | DSH Web 实际监听端口 |
-| `p_helper_http` | 39765 | 电脑回环地址 | 否 | helper 实际监听端口；被占用时自动改用空闲端口 |
-| `p_gateway` | 39770 | 电脑回环地址 | 否 | Basic Auth 和 `/dsh/vN` 路径转发 |
+| `p_gateway` | 39770 | 电脑回环地址 | 否 | Basic Auth、`/dsh/vN` 转发和 `/dsh/p` helper |
 | `p_public` | 由入口决定 | Tailscale/Cloudflare/frp | 是 | 指向网关的 HTTPS 入口 |
 
 完整名称、公式和修改影响见总仓库 [端口与地址名称](https://github.com/TDC-TangChaoBanLi/dsh_mobile_web/blob/main/docs/ports-and-urls.md)。
@@ -49,8 +48,8 @@ https://<入口>/dsh/v2/        -> DSH 实例 2
 Tailscale Serve/Funnel 或 Cloudflare/frp/TryCloudflare
         │ 只指向一个本地端口
         ▼
-内置网关（Basic Auth）
-        ├─ /dsh/p/*  ->  http://127.0.0.1:<helper 本地端口>
+内置网关（Basic Auth，进程内 helper）
+        ├─ /dsh/p/*  ->  helper 处理器（无额外端口）
         └─ /dsh/v1/*    ->  http://127.0.0.1:<DSH 本地端口>
 ```
 
@@ -58,21 +57,22 @@ Tailscale Serve/Funnel 或 Cloudflare/frp/TryCloudflare
 
 - **DSH**：提供 Web 界面，默认只监听回环地址。
 - **插件**：探测环境、分配实例路径、生成 gateway.json、写 Tailscale 网关规则、记录 token、生成永久入口和二维码、采集会话事件。
-- **helper**：独立 Node 进程，脱离 DSH 存活；提供状态、token、事件流和永久入口 302，没有远程写接口。
-- **内置网关**：唯一入口，执行 Basic Auth，按路径转发，并处理 WebSocket/SSE。
+- **内置 helper**：运行在网关进程内，脱离 DSH 存活；提供状态、token、事件流和永久入口 302，没有远程写接口。
+- **内置网关**：唯一入口，执行 Basic Auth，按路径转发，处理 WebSocket/SSE，并承载 helper。
 - **Tailscale / 隧道**：提供传输层；Cloudflare/frp/TryCloudflare 只指向网关。
 - **App**：扫码配对，首次输入网关密码，向 helper 读取 token，用 WebView 打开 DSH，并在后台接收通知；可保存多个入口并切换。
 
-同一台电脑运行多个 DSH 实例时，helper 仍然只有一个；实例使用 `/dsh/v1`、`/dsh/v2` 等路径，不再各占一个公网端口。
+同一台电脑运行多个 DSH 实例时，网关和 helper 仍然只有一个；实例使用 `/dsh/v1`、`/dsh/v2` 等路径，不再各占一个公网端口。
 
 ## 功能
 
 - 自动探测平台、容器/WSL、Tailscale 安装与登录状态。
 - 为每个 DSH 实例分配 `/dsh/vN` 路径，生成 gateway.json；内置网关未运行或认证未配置时公共入口默认禁用。
 - 每个实例展示永久入口和带当前 token 的直达链接，附二维码与复制按钮；机器卡片只显示名称和 tailnet 主机名。
+- 实例支持固定/取消固定：第一个实例自动固定；未固定实例不在 App/外部入口展示，停止后自动清理；固定实例停止后保留离线记录。
 - 机器级永久入口 `/dsh/p/<secret>/` 由 helper 302 到当前有效 token；DSH 重启后链接仍可用。
-- helper 独立于 DSH 运行，只提供状态、token、事件流和重定向；没有远程写接口。
-- helper 未运行或健康检查失败时，顶部“接入状态”不会显示“全部就绪”，而是列出具体原因并提示重启 helper。
+- helper 与网关同进程、独立于 DSH 运行，只提供状态、token、事件流和重定向；没有远程写接口。
+- 网关未运行或健康检查失败时，顶部“接入状态”不会显示“全部就绪”，而是列出具体原因并提示重启网关。
 - 采集会话完成/异常、等待用户处理（提问、计划审阅、授权）与实例上下线事件，供 Android App 通知。
 - 可选 Linux systemd 用户单元自启；其他平台给出手动配置说明。
 - Tailscale 缺失、权限不足、HTTPS 未启用、容器无法操作宿主机时明确降级，不假装成功。
@@ -237,7 +237,6 @@ tailscale serve status
 注意：
 
 - 宿主机和容器共用端口，不能都使用 3080。宿主机用 3080 时，容器里的 DSH 用 3081 等端口。
-- helper 本地端口被占用时会自动换成空闲端口，不需要手动指定。
 - 两个 DSH 各自使用自己的 `HOME` 和 profile；不要把宿主机的 `~/.dsh` 或 `~/.dsh-mobile-remote` 挂进容器，否则实例状态和配对密钥会互相覆盖。
 - 两个插件都写同一个 Tailscale Serve 列表，会自动避开已占用的 HTTPS 端口。
 
@@ -377,7 +376,7 @@ Serve 和 Funnel 的公网端口都可以在插件“接入方式”里修改。
 ### 收不到通知
 
 - 手机和电脑的 Tailscale 都要保持连接；
-- DSH 和 helper 要保持运行；
+- DSH 和网关（含 helper）要保持运行；
 - 按主仓库 [安装与配置](https://github.com/TDC-TangChaoBanLi/dsh_mobile_web/blob/main/docs/install.md#七保证能收到通知) 设置电池优化和通知权限。
 
 ## 电脑打不开 tailnet 地址
@@ -449,7 +448,7 @@ Tailscale Serve 的权限准备按系统区分：
 - 默认通过 Tailscale 内网访问；也可以让同一个内置网关对接 Funnel、Cloudflare、frp 或 TryCloudflare。
 - 每台机器一个 32 字节配对密钥，只存在于状态目录的 `config.json`（0600）；可在页面一键轮换，旧链接立即失效。
 - 永久链接把密钥放在 `/dsh/p/` 路径中；所有入口先经过内置网关 Basic Auth，页面与 App 都不在日志中输出密钥。
-- DSH/helper 仅监听 `127.0.0.1`，经内置网关暴露；网关先做 Basic Auth，helper API 再要求 `X-DSH-Mobile-Secret`（兼容 Bearer）。重定向响应带 `Referrer-Policy: no-referrer`。
+- DSH 和网关仅监听 `127.0.0.1`；网关先做 Basic Auth，内置 helper API 再要求 `X-DSH-Mobile-Secret`（兼容 Bearer）。重定向响应带 `Referrer-Policy: no-referrer`。
 - App 端密钥用 Android Keystore AES-GCM 加密存放在 `noBackupFilesDir`，卸载即清除。
 
 ## 配置与状态
@@ -466,12 +465,10 @@ Tailscale Serve 的权限准备按系统区分：
 状态目录默认 `~/.dsh-mobile-remote`，可用 `DSH_MOBILE_STATE_DIR` 覆盖：
 
 ```text
-config.json          机器 id、密钥、名称、端口、默认实例
-instances/<id>.json  每个 DSH 进程的心跳记录
+config.json          机器 id、密钥、名称、固定实例、默认实例、实例别名、路径
+instances/<id>.json  每个 DSH endpoint 的心跳记录（profile + 实际端口）
 serve.json           本插件拥有的 Serve 映射
 events.jsonl         会话/实例事件
-helper.json          helper 进程信息
-helper.log           helper 日志
 autostart.json       自启记录
 locks/               跨进程文件锁
 ```
@@ -482,15 +479,16 @@ locks/               跨进程文件锁
 - `session.anomaly`：会话异常结束；
 - `session.waiting`：会话等待用户处理，`reason` 为 `question`（回答问题）、`plan`（审阅计划）或 `approval`（授权确认）；
 - `instance.online` / `instance.offline`：实例上下线；
-- `helper.started`：helper 启动。
+- `gateway.started`：网关（含 helper）启动；
+- `instance.removed`：未固定实例停止后被清理。
 
 ## 已知限制
 
 - 真实远程访问依赖 Tailscale 已安装且登录；插件不会替你安装或登录。
 - 自启一键启用目前只在 Linux systemd 用户会话中实现；Windows/macOS 需要手动创建启动项。
-- 若 DSH 以 systemd 服务运行且使用默认 `KillMode=control-group`，插件 `spawn` 的 helper 会随服务停止；请启用 helper 自启单元，或把 DSH 服务改为 `KillMode=process`。
+- 若 DSH 以 systemd 服务运行且使用默认 `KillMode=control-group`，插件 `spawn` 的网关会随服务停止；请启用网关自启单元，或把 DSH 服务改为 `KillMode=process`。
 - 永久链接依赖入口域名和配对密钥；任一变化都需要重新扫码。helper 路径固定为 `/dsh/p`，不会变化。
-- helper 本地端口变化时，gateway.json 会重新生成；外部隧道仍指向固定的网关端口。
-- 插件卸载不会自动清理 Tailscale 规则、网关配置和 helper；请在页面点“清理”或按文档手动移除。
+- 网关端口变化时，gateway.json 会重新生成；外部隧道仍指向新的网关端口。
+- 插件卸载不会自动清理 Tailscale 规则和网关配置；请在页面点“清理”或按文档手动移除。
 - 仅面向单用户；网关 Basic Auth 只提供一个共享账号，不提供多用户权限体系。
 - Android App 只支持 Android；iOS 暂不支持。

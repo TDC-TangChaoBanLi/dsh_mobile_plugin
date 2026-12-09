@@ -6,6 +6,7 @@
 import { promises as fs, readFileSync, readlinkSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { DEFAULT_DSH_PORT } from './constants.js'
+import { isDshCommand } from './liveness.js'
 
 export async function discoverOtherInstances({ selfPid = process.pid, selfPort = null, home = homedir(), max = 20 } = {}) {
   if (process.platform !== 'linux') return []
@@ -21,7 +22,7 @@ export async function discoverOtherInstances({ selfPid = process.pid, selfPort =
     const pid = Number(entry)
     if (pid === selfPid) continue
     const command = readCmdline(pid)
-    if (!command || !/\bdsh\b/.test(command) || /--dump-config/.test(command)) continue
+    if (!command || !isDshCommand(command) || /--dump-config/.test(command)) continue
     const processHome = readEnvironment(pid, 'HOME')
     if (processHome && processHome !== home) continue
     const args = command.split('\u0000').filter(Boolean)

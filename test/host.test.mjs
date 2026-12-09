@@ -72,7 +72,7 @@ test('host plugin boots, registers routes, and reports degraded state', async ()
     await store.init()
     await store.updateConfig((config) => ({
       ...config,
-      settings: { ...config.settings, autoStartHelper: false, gateway: { ...config.settings.gateway, enabled: false } },
+      settings: { ...config.settings, gateway: { ...config.settings.gateway, enabled: false } },
     }))
     const { ctx, routes, cleanups } = fakeContext()
     const previous = process.env.DSH_MOBILE_STATE_DIR
@@ -95,10 +95,11 @@ test('host plugin boots, registers routes, and reports degraded state', async ()
       assert.equal(payload.ok, true)
       assert.equal(payload.state.instances.length, 1)
       assert.equal(payload.state.setup.required, true)
-      assert.equal(payload.state.setup.reasons.includes('helper-not-running'), true)
-      assert.equal(typeof payload.state.setup.details['helper-not-running'], 'string')
-      assert.match(payload.state.setup.details['helper-not-running'], /helper\.log/)
+      assert.equal(payload.state.setup.reasons.includes('gateway-disabled'), true)
+      assert.equal(typeof payload.state.setup.details['gateway-disabled'], 'string')
       assert.equal(payload.state.helper.healthy, false)
+      assert.equal(payload.state.helper.integrated, true)
+      assert.equal(payload.state.instances[0].pinned, true)
       assert.equal(payload.state.environment.tailscale.installed, false)
       const record = payload.state.instances[0]
       assert.equal(record.dshPort, 3080)

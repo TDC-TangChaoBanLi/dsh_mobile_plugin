@@ -69,7 +69,6 @@ window.__ModuleLoader__.load({
       setupCommand: '启动命令',
       setupRetry: '重新检测',
       setupServe: '重建 Serve 映射',
-      setupHelperHint: '在下方“Helper 守护进程”卡片点“重启”；仍失败时查看 helper 日志。helper 未运行时，永久入口和 App 配对都无法使用。',
       setupNoTailscale: '未检测到 Tailscale。请先安装并登录与手机相同的 tailnet。',
       envTitle: '环境',
       envPlatform: '平台',
@@ -81,7 +80,7 @@ window.__ModuleLoader__.load({
       clearPath: '清除',
       envHost: 'tailnet 域名',
       envStateDir: '状态目录',
-      envHelperVersion: 'helper 版本',
+      envHelperVersion: '网关版本',
       envDsh: 'DSH 实例',
       envDegraded: '降级运行',
       envNormal: '正常',
@@ -92,16 +91,15 @@ window.__ModuleLoader__.load({
       machineNamePlaceholder: '给这台机器起个名字',
       save: '保存',
       cancel: '取消',
-      helperTitle: 'Helper 守护进程',
+      helperTitle: '网关进程（内置 helper）',
       helperRunning: '运行中',
       helperStopped: '未运行',
       helperUnreachable: '无响应',
-      helperRestart: '重启',
-      helperStop: '停止',
-      helperLocalPort: 'helper 本地端口',
+      helperRestart: '重启网关',
+      helperLocalPort: '监听地址',
       helperLog: '最近日志',
       helperNoLog: '暂无日志',
-      helperIndependent: 'Helper 独立于 DSH 运行，DSH 重启后永久入口仍然可用。',
+      helperIndependent: '网关与 helper 运行在同一个独立进程中，DSH 重启后永久入口仍然可用。',
       instancesTitle: '实例与访问链接',
       current: '当前',
       online: '在线',
@@ -120,6 +118,12 @@ window.__ModuleLoader__.load({
       permanentNote: '地址固定，DSH 重启后仍有效。',
       directNote: '含当前 token，DSH 重启后失效。',
       defaultInstance: '设为默认',
+      pin: '固定',
+      unpin: '取消固定',
+      pinned: '已固定',
+      unpinned: '未固定',
+      pinnedHint: '已固定：App 可见；实例停止后保留离线记录。',
+      unpinnedHint: '未固定：App 不展示；实例停止后自动清理。',
       defaultBadge: '默认',
       rename: '改名',
       noInstances: '尚未登记任何 DSH 实例。',
@@ -129,7 +133,7 @@ window.__ModuleLoader__.load({
       foreignTitle: '检测到未接入的 DSH',
       foreignBody: '这些进程没有加载本插件，因此无法生成 token 链接。请为对应 profile 安装插件并重启。',
       autostartTitle: '开机自启',
-      autostartHelper: 'Helper 自启',
+      autostartHelper: '网关自启',
       autostartInstance: '当前实例自启',
       autostartEnable: '启用',
       autostartDisable: '停用',
@@ -140,7 +144,7 @@ window.__ModuleLoader__.load({
       regenerateNote: '旧链接与二维码会立即失效，App 需要重新配对。',
       dangerTitle: '清理',
       removeServe: '移除本插件创建的 Serve 映射',
-      cleanup: '清理 helper、自启与状态目录',
+      cleanup: '清理网关、自启与状态目录',
       cleanupConfirm: '确认清理全部数据',
       cleanupNote: '不会删除 DSH 本身；清理后本页面需要重新安装插件才能恢复。',
       busy: '处理中…',
@@ -177,8 +181,6 @@ window.__ModuleLoader__.load({
       'reason.trust-unknown': '无法确认 DSH 的可信域名配置',
       'reason.serve-unavailable': '无法读取 Serve 状态',
       'reason.serve-port-in-use': 'Serve 端口被占用',
-      'reason.helper-not-running': 'helper 未运行',
-      'reason.helper-unreachable': 'helper 无响应',
       'reason.container': '运行在容器中',
       'reason.wsl': '运行在 WSL 中',
       noDefault: '未设置',
@@ -241,7 +243,6 @@ window.__ModuleLoader__.load({
       setupCommand: 'Launch command',
       setupRetry: 'Check again',
       setupServe: 'Rebuild Serve mapping',
-      setupHelperHint: 'Use Restart in the Helper daemon card below; if it still fails, check the helper log. While the helper is down, permanent links and app pairing cannot work.',
       setupNoTailscale: 'Tailscale was not found. Install it and sign in to the same tailnet as your phone.',
       envTitle: 'Environment',
       envPlatform: 'Platform',
@@ -253,7 +254,7 @@ window.__ModuleLoader__.load({
       clearPath: 'Clear',
       envHost: 'Tailnet host',
       envStateDir: 'State directory',
-      envHelperVersion: 'Helper version',
+      envHelperVersion: 'Gateway version',
       envDsh: 'DSH instance',
       envDegraded: 'Degraded',
       envNormal: 'Normal',
@@ -264,16 +265,15 @@ window.__ModuleLoader__.load({
       machineNamePlaceholder: 'Name this machine',
       save: 'Save',
       cancel: 'Cancel',
-      helperTitle: 'Helper daemon',
+      helperTitle: 'Gateway process (helper built in)',
       helperRunning: 'Running',
       helperStopped: 'Stopped',
       helperUnreachable: 'Not responding',
-      helperRestart: 'Restart',
-      helperStop: 'Stop',
-      helperLocalPort: 'Helper local port',
+      helperRestart: 'Restart gateway',
+      helperLocalPort: 'Listen address',
       helperLog: 'Recent log',
       helperNoLog: 'No log yet',
-      helperIndependent: 'The helper runs independently of DSH, so permanent links survive DSH restarts.',
+      helperIndependent: 'The gateway and helper run in one independent process, so permanent links survive DSH restarts.',
       instancesTitle: 'Instances and access links',
       current: 'Current',
       online: 'Online',
@@ -292,6 +292,12 @@ window.__ModuleLoader__.load({
       permanentNote: 'Stable address; survives DSH restarts.',
       directNote: 'Contains the current token; expires when DSH restarts.',
       defaultInstance: 'Set default',
+      pin: 'Pin',
+      unpin: 'Unpin',
+      pinned: 'Pinned',
+      unpinned: 'Unpinned',
+      pinnedHint: 'Pinned: visible in the app; stays as an offline entry after it stops.',
+      unpinnedHint: 'Unpinned: hidden from the app and removed when the instance stops.',
       defaultBadge: 'Default',
       rename: 'Rename',
       noInstances: 'No DSH instance registered yet.',
@@ -301,7 +307,7 @@ window.__ModuleLoader__.load({
       foreignTitle: 'Other DSH processes found',
       foreignBody: 'These processes do not load this plugin, so no token link can be produced. Install the plugin for that profile and restart.',
       autostartTitle: 'Start at login',
-      autostartHelper: 'Helper',
+      autostartHelper: 'Gateway',
       autostartInstance: 'Current instance',
       autostartEnable: 'Enable',
       autostartDisable: 'Disable',
@@ -312,7 +318,7 @@ window.__ModuleLoader__.load({
       regenerateNote: 'Old links and QR codes stop working immediately; the app must pair again.',
       dangerTitle: 'Cleanup',
       removeServe: 'Remove Serve mappings created by this plugin',
-      cleanup: 'Remove helper, autostart, and state',
+      cleanup: 'Remove gateway, autostart, and state',
       cleanupConfirm: 'Confirm full cleanup',
       cleanupNote: 'This does not remove DSH itself. After cleanup, reinstall the plugin to use this page again.',
       busy: 'Working…',
@@ -349,8 +355,6 @@ window.__ModuleLoader__.load({
       'reason.trust-unknown': 'Cannot confirm DSH trusted-host configuration',
       'reason.serve-unavailable': 'Cannot read Serve status',
       'reason.serve-port-in-use': 'Serve port is in use',
-      'reason.helper-not-running': 'Helper is not running',
-      'reason.helper-unreachable': 'Helper is not responding',
       'reason.container': 'Running in a container',
       'reason.wsl': 'Running under WSL',
       noDefault: 'None',
@@ -599,15 +603,16 @@ window.__ModuleLoader__.load({
         await act('rename-instance', { instanceId: instance.id, name: value });
         setEditing(false);
       };
-      const serveTone = instance.serve?.configured ? 'ok' : instance.serve?.error ? 'bad' : 'warn';
-      const serveText = instance.serve?.configured ? t('serveReady') : instance.serve?.error ? t('serveError') : t('servePending');
+      const serveTone = !instance.pinned ? 'warn' : instance.serve?.configured ? 'ok' : instance.serve?.error ? 'bad' : 'warn';
+      const serveText = !instance.pinned ? t('unpinned') : instance.serve?.configured ? t('serveReady') : instance.serve?.error ? t('serveError') : t('servePending');
       return h('section', { className: 'dshmr-card' },
         h('div', { className: 'dshmr-card-head' },
           h('div', { style: { minWidth: 0 } },
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
               h('h3', { className: 'dshmr-card-title' }, instance.name),
               instance.current ? h(Badge, { tone: 'ok' }, t('current')) : null,
-              isDefault ? h(Badge, { tone: 'ok' }, t('defaultBadge')) : null),
+              h(Badge, { tone: instance.pinned ? 'ok' : 'warn' }, instance.pinned ? t('pinned') : t('unpinned')),
+              isDefault && instance.pinned ? h(Badge, { tone: 'ok' }, t('defaultBadge')) : null),
             h('div', { className: 'dshmr-metrics' },
               h('span', null, h(Badge, { tone: instance.online ? 'ok' : 'bad' }, instance.online ? t('online') : t('offline'))),
               h('span', null, `${t('activeSessions')} `, h('b', null, String(instance.activeSessions))),
@@ -617,7 +622,13 @@ window.__ModuleLoader__.load({
               `DSH :${instance.dshPort ?? '—'} · 路径 ${instance.path ? `/dsh/${instance.path}` : '—'} · `,
               h(Badge, { tone: serveTone }, serveText))),
           h('div', { className: 'dshmr-actions', style: { marginTop: 0 } },
-            isDefault ? null : h(Button, {
+            h(Button, {
+              key: 'pin',
+              variant: instance.pinned ? undefined : 'primary',
+              onClick: () => act('set-instance-pinned', { instanceId: instance.id, pinned: !instance.pinned }),
+              disabled: Boolean(busy),
+            }, instance.pinned ? t('unpin') : t('pin')),
+            isDefault || !instance.pinned ? null : h(Button, {
               onClick: () => act('set-default-instance', { instanceId: instance.id }),
               disabled: Boolean(busy),
             }, t('defaultInstance')),
@@ -632,21 +643,24 @@ window.__ModuleLoader__.load({
           }),
           h(Button, { variant: 'primary', onClick: saveName, disabled: Boolean(busy) }, t('save')),
           h(Button, { onClick: () => setEditing(false) }, t('cancel'))) : null,
-        h(LinkBox, {
+        instance.pinned
+          ? h('div', { className: 'dshmr-hint', style: { marginTop: 8 } }, t('pinnedHint'))
+          : h('div', { className: 'dshmr-hint', style: { marginTop: 8 } }, t('unpinnedHint')),
+        instance.pinned ? h(LinkBox, {
           label: t('permanentLink'),
           url: instance.permanentUrl,
           note: t('permanentNote'),
           qr: instance.qr?.permanent,
           t,
-        }),
-        h(LinkBox, {
+        }) : null,
+        instance.pinned ? h(LinkBox, {
           label: t('directLink'),
           url: instance.accessUrl,
           note: instance.accessError || t('directNote'),
           qr: instance.qr?.direct,
           t,
-        }),
-        h('details', { className: 'dshmr-details' },
+        }) : null,
+        instance.pinned ? h('details', { className: 'dshmr-details' },
           h('summary', null, t('browserHelp')),
           h('p', { className: 'dshmr-hint', style: { whiteSpace: 'pre-wrap' } }, t('browserHelpBody')),
           h('div', { className: 'dshmr-actions' },
@@ -658,7 +672,7 @@ window.__ModuleLoader__.load({
                 t('browserHelpBody'),
               ].join('\n'),
               t,
-            }))));
+            }))) : null);
     }
 
     function ConfirmAction({ label, confirmLabel, onConfirm, disabled, variant, t }) {
@@ -704,9 +718,6 @@ window.__ModuleLoader__.load({
             h('div', { className: 'dshmr-alert' }, t('setupRequired')),
             h('ul', { style: { margin: '8px 0 0', paddingLeft: 20 } },
               reasons.map((reason) => reasonItem(reason, details))),
-            reasons.includes('helper-not-running') || reasons.includes('helper-unreachable')
-              ? h('p', { className: 'dshmr-hint', style: { marginTop: 8 } }, t('setupHelperHint'))
-              : null,
             portIssue
               ? h('p', { className: 'dshmr-hint', style: { marginTop: 8 } }, t('gatewayPortHint'))
               : null,
@@ -1022,8 +1033,7 @@ window.__ModuleLoader__.load({
         title: t('helperTitle'),
         description: t('helperIndependent'),
         actions: [
-          h(Button, { key: 'restart', onClick: () => act('restart-helper'), disabled: Boolean(busy) }, t('helperRestart')),
-          h(Button, { key: 'stop', onClick: () => act('stop-helper'), disabled: Boolean(busy) }, t('helperStop')),
+          h(Button, { key: 'restart', onClick: () => act('restart-gateway'), disabled: Boolean(busy) }, t('helperRestart')),
         ],
       },
       h(Row, { label: 'Status' }, h(Badge, {
@@ -1033,7 +1043,7 @@ window.__ModuleLoader__.load({
         : helper.running ? t('helperUnreachable') : t('helperStopped'))),
       h(Row, { label: 'PID' }, helper.pid ?? '—'),
       h(Row, { label: t('helperLocalPort') }, helper.port ?? '—'),
-      h(Row, { label: t('httpsPort') }, helper.httpsPort ?? '—'),
+      h(Row, { label: t('envHelperVersion') }, helper.version ?? '—'),
       helper.error ? h('div', { className: 'dshmr-alert', style: { marginTop: 8 } }, helper.error) : null,
       h('details', {
         className: 'dshmr-details',
@@ -1050,14 +1060,14 @@ window.__ModuleLoader__.load({
       if (autostart.supported === false) {
         return h(Card, { title: t('autostartTitle') }, h('p', { className: 'dshmr-hint' }, autostart.note || t('autostartUnsupported')));
       }
-      const helper = autostart.helper || {};
+      const gateway = autostart.gateway || {};
       const instance = autostart.instances?.[state.currentInstanceId] || {};
       const toggle = (target, enabled) => act(enabled ? 'disable-autostart' : 'enable-autostart', { target });
       return h(Card, { title: t('autostartTitle') },
         h(Row, { label: t('autostartHelper') },
           h('span', { style: { display: 'inline-flex', gap: 8, alignItems: 'center' } },
-            h(Badge, { tone: helper.enabled ? 'ok' : 'warn' }, helper.enabled ? t('yes') : t('no')),
-            h(Button, { onClick: () => toggle('helper', helper.enabled), disabled: Boolean(busy) }, helper.enabled ? t('autostartDisable') : t('autostartEnable')))),
+            h(Badge, { tone: gateway.enabled ? 'ok' : 'warn' }, gateway.enabled ? t('yes') : t('no')),
+            h(Button, { onClick: () => toggle('gateway', gateway.enabled), disabled: Boolean(busy) }, gateway.enabled ? t('autostartDisable') : t('autostartEnable')))),
         h(Row, { label: t('autostartInstance') },
           h('span', { style: { display: 'inline-flex', gap: 8, alignItems: 'center' } },
             h(Badge, { tone: instance.enabled ? 'ok' : 'warn' }, instance.enabled ? t('yes') : t('no')),

@@ -55,10 +55,24 @@ test('rotates the pairing secret', async () => {
   })
 })
 
-test('normalizes missing config fields', async () => {
+test('normalizes missing and legacy config fields', async () => {
   await withStore(async (store) => {
     await store.updateConfig((config) => ({ ...config, ports: {}, settings: {} }))
-    assert.equal(store.config.ports.helperHttp, 39765)
-    assert.equal(store.config.settings.autoStartHelper, true)
+    assert.equal(store.config.ports, undefined)
+    assert.deepEqual(store.config.pinnedInstanceIds, [])
+    assert.equal(store.config.pinnedInitializedAt, null)
+    assert.deepEqual(store.config.instanceAliases, {})
+    assert.equal(store.config.settings.heartbeatMs, 10000)
+  })
+})
+
+test('serializes concurrent config mutations', async () => {
+  await withStore(async (store) => {
+    await Promise.all([
+      store.mutateConfig((config) => ({ ...config, label: 'first' })),
+      store.mutateConfig((config) => ({ ...config, instanceOrder: ['abc123'] })),
+    ])
+    assert.equal(store.config.label, 'first')
+    assert.deepEqual(store.config.instanceOrder, ['abc123'])
   })
 })

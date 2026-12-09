@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 /**
- * 文件作用：插件内置的单端口网关进程。
+ * 文件作用：插件内置的单端口网关进程，同时内置只读 helper。
  *
- * 它只监听回环地址，负责 Basic Auth、/dsh/vN 路径转发、helper 路径转发、
+ * 它只监听回环地址，负责 Basic Auth、/dsh/vN 路径转发、/dsh/p helper 接口、
  * WebSocket 和 SSE。配置来自状态目录的 gateway.json，由插件写入；本进程
  * 不提供任何写接口，也不记录访问日志。
  */
@@ -12,10 +12,16 @@ import { createServer as createHttpServer, request as createHttpRequest } from '
 import { connect } from 'node:net'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { DEFAULT_GATEWAY_LISTEN, HELPER_BASE_PATH } from '../src/constants.js'
+import {
+  DEFAULT_GATEWAY_LISTEN,
+  GATEWAY_CONFIG_VERSION,
+  GATEWAY_VERSION,
+  HELPER_BASE_PATH,
+} from '../src/constants.js'
+import { createHelperApp } from '../src/helper-app.js'
 import { verifyPassword } from '../src/password.js'
 
-const VERSION = process.env.DSH_MOBILE_GATEWAY_VERSION || '0.1.0'
+const VERSION = process.env.DSH_MOBILE_GATEWAY_VERSION || GATEWAY_VERSION
 const CONFIG_CACHE_MS = 500
 const AUTH_CACHE_MS = 5 * 60 * 1000
 const AUTH_CACHE_MAX = 512
@@ -62,14 +68,11 @@ function splitListen(value) {
 }
 
 function routeTarget(config, pathname) {
-  const helperBase = HELPER_BASE_PATH
-  if (pathname === helperBase) return { redirect: `${helperBase}/` }
-  if (pathname.startsWith(`${helperBase}/`)) {
-    return { kind: 'helper', port: Number(config?.targets?.helper) }
-  }
+  if (pathname === HELPER_BASE_PATH) return { kind: 'helper', redirect: `${HELPER_BASE_PATH}/` }
+  if (pathname.startsWith(`${HELPER_BASE_PATH}/`)) return { kind: 'helper' }
   for (const [instancePath, port] of Object.entries(config?.targets?.instances ?? {})) {
     const base = `/dsh/${instancePath}`
-    if (pathname === base) return { redirect: `${base}/` }
+    if (pathname === base) return { kind: 'instance', redirect: `${base}/` }
     if (pathname.startsWith(`${base}/`)) {
       return { kind: 'instance', port: Number(port), stripPrefix: base }
     }
@@ -96,9 +99,13 @@ function bearerOrBasic(req) {
 export async function createGateway(options) {
   const stateDir = options.stateDir
   const configPath = join(stateDir, 'gateway.json')
+  const machineConfigPath = join(stateDir, 'config.json')
   const logger = options.logger ?? console
+  const helper = createHelperApp({ stateDir, logger, version: VERSION })
   let config = null
   let configAt = 0
+  let machineConfig = null
+  let machineConfigAt = 0
   let authFingerprint = null
   const authCache = new Map()
 
@@ -116,6 +123,17 @@ export async function createGateway(options) {
       authCache.clear()
     }
     return config
+  }
+
+  async function readMachineConfig(force = false) {
+    if (!force && machineConfig && Date.now() - machineConfigAt < CONFIG_CACHE_MS) return machineConfig
+    try {
+      machineConfig = JSON.parse(await fs.readFile(machineConfigPath, 'utf8'))
+    } catch {
+      machineConfig = null
+    }
+    machineConfigAt = Date.now()
+    return machineConfig
   }
 
   function authRecord(current) {
@@ -173,7 +191,7 @@ export async function createGateway(options) {
     return headers
   }
 
-  function proxyHttp(req, res, target, stripPrefix, keepSecret) {
+  function proxyHttp(req, res, target, stripPrefix) {
     if (!Number.isInteger(target) || target <= 0) {
       sendJson(res, 503, { v: 1, error: 'target is not available' })
       return
@@ -183,7 +201,7 @@ export async function createGateway(options) {
       path = path.slice(stripPrefix.length) || '/'
       if (!path.startsWith('/')) path = `/${path}`
     }
-    const headers = upstreamHeaders(req, keepSecret)
+    const headers = upstreamHeaders(req, false)
     const upstream = createHttpRequest({
       host: '127.0.0.1',
       port: target,
@@ -207,7 +225,7 @@ export async function createGateway(options) {
     req.pipe(upstream)
   }
 
-  function proxyUpgrade(req, socket, head, target, stripPrefix, keepSecret) {
+  function proxyUpgrade(req, socket, head, target, stripPrefix) {
     if (!Number.isInteger(target) || target <= 0) {
       socket.end('HTTP/1.1 503 Service Unavailable\r\n\r\n')
       return
@@ -218,7 +236,7 @@ export async function createGateway(options) {
       if (!path.startsWith('/')) path = `/${path}`
     }
     const upstream = connect(target, '127.0.0.1', () => {
-      const headers = upstreamHeaders(req, keepSecret, true)
+      const headers = upstreamHeaders(req, false, true)
       let raw = `${req.method} ${path} HTTP/1.1\r\n`
       for (const [name, value] of Object.entries(headers)) {
         if (Array.isArray(value)) for (const item of value) raw += `${name}: ${item}\r\n`
@@ -231,6 +249,21 @@ export async function createGateway(options) {
     })
     upstream.on('error', () => socket.destroy())
     socket.on('error', () => upstream.destroy())
+  }
+
+  async function handleHelper(req, res) {
+    try {
+      const machine = await readMachineConfig()
+      if (machine?.secret) req.headers['x-dsh-mobile-secret'] = machine.secret
+      await helper.handle(req, res)
+    } catch (error) {
+      logger.warn?.(`[dsh-mobile-gateway] helper request failed: ${String(error?.message ?? error)}`)
+      if (!res.headersSent) {
+        sendJson(res, 500, { v: 1, error: 'helper request failed' })
+      } else {
+        res.destroy(error)
+      }
+    }
   }
 
   const server = createHttpServer(async (req, res) => {
@@ -265,7 +298,11 @@ export async function createGateway(options) {
       res.end()
       return
     }
-    proxyHttp(req, res, target.port, target.stripPrefix ?? null, target.kind === 'helper')
+    if (target.kind === 'helper') {
+      await handleHelper(req, res)
+      return
+    }
+    proxyHttp(req, res, target.port, target.stripPrefix ?? null)
   })
 
   server.on('upgrade', async (req, socket, head) => {
@@ -278,11 +315,11 @@ export async function createGateway(options) {
     }
     const url = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`)
     const target = routeTarget(await readConfig(), url.pathname)
-    if (!target || target.redirect) {
+    if (!target || target.redirect || target.kind === 'helper') {
       socket.end('HTTP/1.1 404 Not Found\r\n\r\n')
       return
     }
-    proxyUpgrade(req, socket, head, target.port, target.stripPrefix ?? null, target.kind === 'helper')
+    proxyUpgrade(req, socket, head, target.port, target.stripPrefix ?? null)
   })
 
   server.keepAliveTimeout = 5000
@@ -298,14 +335,18 @@ export async function createGateway(options) {
     port: listenAt.port,
     host: listenAt.host,
     version: VERSION,
+    configVersion: GATEWAY_CONFIG_VERSION,
     startedAt,
   }, null, 2), { mode: 0o600 })
 
   return {
     server,
+    helper,
     port: listenAt.port,
     host: listenAt.host,
     close: async () => {
+      // Close SSE subscribers first; server.close() waits for them otherwise.
+      await helper.close()
       await new Promise((resolve) => server.close(resolve))
       try {
         const raw = await fs.readFile(join(stateDir, 'gateway.pid'), 'utf8')

@@ -5,7 +5,7 @@
  * 各写一份字面量后相互漂移。
  */
 
-/** helper 的公开基础路径；helper 的所有接口都挂在这个前缀下。 */
+/** helper 的公开基础路径；helper 现在由网关进程内置，但仍使用同一路径。 */
 export const HELPER_BASE_PATH = '/dsh/p'
 
 /** 实例路径前缀；实例路径本身是 v1、v2 等。 */
@@ -14,8 +14,11 @@ export const INSTANCE_PATH_PREFIX = '/dsh'
 /** 内置网关默认监听地址。 */
 export const DEFAULT_GATEWAY_LISTEN = '127.0.0.1:39770'
 
-/** helper 默认回环端口。 */
-export const DEFAULT_HELPER_HTTP_PORT = 39765
+/** 网关进程与内置 helper 的共享版本号；gateway.pid 用它识别旧进程。 */
+export const GATEWAY_VERSION = '0.4.0'
+
+/** gateway.json 的 schema 版本。 */
+export const GATEWAY_CONFIG_VERSION = 2
 
 /** DSH 的默认回环端口，仅用于展示和发现，不参与网关目标固定。 */
 export const DEFAULT_DSH_PORT = 3080

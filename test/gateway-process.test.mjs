@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { createGateway } from '../gateway/gateway.mjs'
 import { createPasswordRecord } from '../src/password.js'
+import { StateStore } from '../src/state.js'
 
 const PASSWORD = 'test gateway password'
 const AUTH = `Basic ${Buffer.from(`dsh:${PASSWORD}`).toString('base64')}`
@@ -31,35 +32,78 @@ async function setup() {
     res.writeHead(200, { 'content-type': 'application/json' })
     res.end(JSON.stringify({ path: req.url, host: req.headers.host, auth: req.headers.authorization ?? null }))
   })
-  const helper = await upstream((req, res) => {
-    res.writeHead(200, { 'content-type': 'text/plain' })
-    res.end(`helper:${req.url}:${req.headers['x-dsh-mobile-secret'] ?? ''}`)
-  })
   const port = await freePort()
   const auth = createPasswordRecord(PASSWORD)
+  const state = new StateStore({ dir, home: tmpdir(), label: 'gateway-process' })
+  await state.init()
+  const pinnedId = 'abc123def456'
+  const unpinnedId = 'fff123def456'
+  await state.mutateConfig((config) => ({
+    ...config,
+    pinnedInstanceIds: [pinnedId],
+    pinnedInitializedAt: new Date().toISOString(),
+    instancePaths: { [pinnedId]: 'v1', [unpinnedId]: 'v2' },
+    settings: {
+      ...config.settings,
+      routes: [{
+        id: 'tailscale', kind: 'tailscale', provider: 'tailscale-serve', label: 'Tailscale',
+        enabled: true, httpsPort: 56670, publicOrigin: null,
+      }],
+      primaryRouteId: 'tailscale',
+    },
+  }))
+  await state.saveInstance({
+    id: pinnedId,
+    key: 'web:8443',
+    name: 'web · pinned',
+    dshPort: instance.port,
+    path: 'v1',
+    state: 'running',
+    accessUrl: 'https://host.tailnet.ts.net:56670/dsh/v1/?token=t',
+    routes: {
+      tailscale: {
+        origin: 'https://host.tailnet.ts.net:56670',
+        accessUrl: 'https://host.tailnet.ts.net:56670/dsh/v1/?token=t',
+        permanentUrl: null,
+        error: null,
+      },
+    },
+    primaryRouteId: 'tailscale',
+    sessions: { activeSessions: 0, liveSessions: 0, lastActivityAt: null },
+  })
+  await state.saveInstance({
+    id: unpinnedId,
+    key: 'web:9443',
+    name: 'web · hidden',
+    dshPort: instance.port,
+    path: 'v2',
+    state: 'running',
+  })
   await writeFile(join(dir, 'gateway.json'), JSON.stringify({
-    v: 1,
+    v: 2,
     listen: `127.0.0.1:${port}`,
+    enabled: true,
     auth: { user: 'dsh', ...auth },
-    targets: { helper: helper.port, instances: { v1: instance.port } },
+    targets: { instances: { v1: instance.port } },
   }))
   const gateway = await createGateway({ stateDir: dir, logger: { warn() {}, error() {} } })
   return {
     dir,
+    state,
     port,
     gateway,
     instance,
-    helper,
+    pinnedId,
+    unpinnedId,
     close: async () => {
       await gateway.close()
       await new Promise((resolve) => instance.server.close(resolve))
-      await new Promise((resolve) => helper.server.close(resolve))
       await rm(dir, { recursive: true, force: true })
     },
   }
 }
 
-test('requires Basic Auth and routes paths to the right loopback service', async () => {
+test('requires Basic Auth, proxies DSH paths, and serves the helper in-process', async () => {
   const ctx = await setup()
   const base = `http://127.0.0.1:${ctx.port}`
   try {
@@ -74,14 +118,35 @@ test('requires Basic Auth and routes paths to the right loopback service', async
     assert.equal(instance.path, '/api/session?x=1')
     assert.equal(instance.auth, null)
 
-    const helper = await (await fetch(`${base}/dsh/p/healthz`, {
-      headers: { authorization: AUTH, 'x-dsh-mobile-secret': 'machine-secret' },
-    })).text()
-    assert.equal(helper, 'helper:/dsh/p/healthz:machine-secret')
+    const health = await fetch(`${base}/dsh/p/healthz`, { headers: { authorization: AUTH } })
+    assert.equal(health.status, 200)
+    assert.equal((await health.json()).ok, true)
 
-    const redirect = await fetch(`${base}/dsh/v1`, { headers: { authorization: AUTH }, redirect: 'manual' })
-    assert.equal(redirect.status, 308)
-    assert.equal(redirect.headers.get('location'), '/dsh/v1/')
+    // The gateway injects the machine secret, so no custom header is needed
+    // beyond the Basic Auth that protects the whole entry.
+    const statusResponse = await fetch(`${base}/dsh/p/v1/status`, { headers: { authorization: AUTH } })
+    assert.equal(statusResponse.status, 200)
+    const status = await statusResponse.json()
+    assert.equal(status.instances.length, 1)
+    assert.equal(status.instances[0].id, ctx.pinnedId)
+    assert.equal(status.instances[0].pinned, true)
+
+    const redirect = await fetch(`${base}/dsh/p/${ctx.state.config.secret}/`, {
+      headers: { authorization: AUTH },
+      redirect: 'manual',
+    })
+    assert.equal(redirect.status, 302)
+    assert.equal(redirect.headers.get('location'), 'https://host.tailnet.ts.net:56670/dsh/v1/?token=t')
+
+    const hidden = await fetch(`${base}/dsh/p/${ctx.state.config.secret}/i/${ctx.unpinnedId}`, {
+      headers: { authorization: AUTH },
+      redirect: 'manual',
+    })
+    assert.equal(hidden.status, 404)
+
+    const redirectBase = await fetch(`${base}/dsh/v1`, { headers: { authorization: AUTH }, redirect: 'manual' })
+    assert.equal(redirectBase.status, 308)
+    assert.equal(redirectBase.headers.get('location'), '/dsh/v1/')
 
     assert.equal((await fetch(`${base}/dsh/v1/`, {
       headers: { authorization: `Basic ${Buffer.from('dsh:wrong').toString('base64')}` },
@@ -109,11 +174,13 @@ test('proxies WebSocket upgrades through the gateway', async () => {
   const port = await freePort()
   const auth = createPasswordRecord(PASSWORD)
   await writeFile(join(dir, 'gateway.json'), JSON.stringify({
-    v: 1,
+    v: 2,
     listen: `127.0.0.1:${port}`,
+    enabled: true,
     auth: { user: 'dsh', ...auth },
-    targets: { helper: null, instances: { v1: upstreamServer.address().port } },
+    targets: { instances: { v1: upstreamServer.address().port } },
   }))
+  await writeFile(join(dir, 'config.json'), JSON.stringify({ v: 1, machineId: 'm1', secret: 's'.repeat(43) }))
   const gateway = await createGateway({ stateDir: dir, logger: { warn() {}, error() {} } })
   try {
     const result = await new Promise((resolve, reject) => {
