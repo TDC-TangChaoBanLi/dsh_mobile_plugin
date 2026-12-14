@@ -110,7 +110,10 @@ export class PluginApi {
     }
     const action = String(body?.action ?? '')
     try {
-      const result = await this.runAction(action, body ?? {}, { req })
+      const result = await this.runAction(action, body ?? {}, {
+        req,
+        localAdmin: isLocalAdminRequest(req),
+      })
       if (result?.deleted) {
         sendJson(res, 200, { ok: true, deleted: true })
         return
