@@ -8,6 +8,7 @@
  * therefore the same record id, pin state and path.
  */
 import { basename } from 'node:path'
+import { resolveAuthenticatedUrl } from './auth-url.js'
 import { buildTokenUrl, permanentUrl } from './links.js'
 import { helperBase, instanceOrigin, routeOrigin } from './routes.js'
 import { nowIso, sha256Hex } from './util.js'
@@ -112,7 +113,7 @@ export class InstanceReporter {
     let accessUrl = null
     let accessError = null
     try {
-      const authenticated = this.ctx.connection.authenticatedUrl(`http://127.0.0.1:${this.ctx.webServer.port}/`)
+      const authenticated = resolveAuthenticatedUrl(this.ctx, `http://127.0.0.1:${this.ctx.webServer.port}/`)
       for (const route of enabled) {
         const origin = instanceOrigin(route.origin, instancePath)
         if (!origin) continue

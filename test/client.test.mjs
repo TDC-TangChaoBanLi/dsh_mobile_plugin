@@ -44,12 +44,16 @@ test('client module registers the settings section and icon', async () => {
   assert.deepEqual(plugin.inject, ['slots', 'locale'])
 
   const registrations = []
+  const locales = []
   const ctx = {
     effect(callback) {
       callback()
     },
     locale: {
-      register() { return () => {} },
+      register(namespace, dictionaries) {
+        locales.push({ namespace, dictionaries })
+        return () => {}
+      },
       bind() { return (key) => key },
     },
     slots: {
@@ -64,4 +68,10 @@ test('client module registers the settings section and icon', async () => {
   assert.ok(styles.length >= 1)
   assert.ok(registrations.some((item) => item.name === 'settings.section' && item.id === 'dsh-mobile-remote'))
   assert.ok(registrations.some((item) => item.name === 'settings.section.icon' && item.id === 'dsh-mobile-remote'))
+  const locale = locales.find((item) => item.namespace === 'dsh-mobile-remote')
+  assert.ok(locale)
+  assert.equal(locale.dictionaries.zh.serveError, undefined)
+  assert.match(locale.dictionaries.zh.accessError, /链接生成失败/)
+  assert.ok(locale.dictionaries.en['reason.access-link-error'])
+  assert.match(locale.dictionaries.zh['reason.access-link-error'], /访问链接/)
 })

@@ -12,6 +12,28 @@ test('live trust treats 403 as untrusted and 401 as trusted-but-unauthenticated'
   assert.equal(liveTrustStatus(make(undefined), '', 8443), null)
 })
 
+test('newer DSH checks trust through webserver/authorize', () => {
+  const make = (admission) => {
+    const webServer = { port: 3080 }
+    return {
+      webServer,
+      connection: {},
+      bail(thisArg, name, request, policy) {
+        assert.equal(thisArg, webServer)
+        assert.equal(name, 'webserver/authorize')
+        assert.equal(policy, 'anonymous')
+        assert.equal(request.headers.host, 'host.ts.net:8443')
+        assert.equal(request.headers.origin, 'https://host.ts.net:8443')
+        assert.equal(request.url.href, 'https://host.ts.net:8443/')
+        return admission
+      },
+    }
+  }
+  assert.equal(liveTrustStatus(make({ kind: 'allow' }), 'host.ts.net', 8443), true)
+  assert.equal(liveTrustStatus(make({ kind: 'deny', status: 403 }), 'host.ts.net', 8443), false)
+  assert.equal(liveTrustStatus({ connection: {}, webServer: {} }, 'host.ts.net', 8443), null)
+})
+
 test('patch snippet is a valid connection override', () => {
   const snippet = trustPatchSnippet('HOST.ts.net.')
   assert.match(snippet, /- id: connection/)

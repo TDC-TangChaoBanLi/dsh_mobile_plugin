@@ -87,6 +87,7 @@ window.__ModuleLoader__.load({
       setupCommand: '启动命令',
       setupRetry: '重新检测',
       setupServe: '重建 Serve 映射',
+      setupAccessLinkHint: '永久入口和直达链接需要 DSH 提供当前进程的登录令牌。请按实例卡片中的具体原因处理；更新 DSH 后确认默认的 Token 登录组件已启用。',
       setupNoTailscale: '未检测到 Tailscale。请先安装并登录与手机相同的 tailnet。',
       envTitle: '环境',
       envPlatform: '平台',
@@ -128,9 +129,9 @@ window.__ModuleLoader__.load({
       lastActivity: '最近活动',
       dshPort: 'DSH 端口',
       httpsPort: 'HTTPS 端口',
-      serveReady: '已映射',
-      servePending: '未映射',
-      serveError: '映射异常',
+      accessReady: '链接已就绪',
+      accessPending: '链接未生成',
+      accessError: '链接生成失败',
       permanentLink: '永久入口（推荐收藏）',
       directLink: '直达链接（当前 token）',
       permanentNote: '地址固定，DSH 重启后仍有效。',
@@ -198,6 +199,7 @@ window.__ModuleLoader__.load({
 
       'reason.trusted-host-missing': 'DSH 缺少 --trusted-host',
       'reason.trust-unknown': '无法确认 DSH 的可信域名配置',
+      'reason.access-link-error': '实例访问链接生成失败',
       'reason.serve-unavailable': '无法读取 Serve 状态',
       'reason.serve-port-in-use': 'Serve 端口被占用',
       'reason.container': '运行在容器中',
@@ -280,6 +282,7 @@ window.__ModuleLoader__.load({
       setupCommand: 'Launch command',
       setupRetry: 'Check again',
       setupServe: 'Rebuild Serve mapping',
+      setupAccessLinkHint: 'Permanent and direct links need the current DSH process login token. Fix the cause shown on the instance card; after a DSH update, confirm the default Token login component is enabled.',
       setupNoTailscale: 'Tailscale was not found. Install it and sign in to the same tailnet as your phone.',
       envTitle: 'Environment',
       envPlatform: 'Platform',
@@ -321,9 +324,9 @@ window.__ModuleLoader__.load({
       lastActivity: 'Last activity',
       dshPort: 'DSH port',
       httpsPort: 'HTTPS port',
-      serveReady: 'Mapped',
-      servePending: 'Not mapped',
-      serveError: 'Mapping error',
+      accessReady: 'Link ready',
+      accessPending: 'Link not generated',
+      accessError: 'Link generation failed',
       permanentLink: 'Permanent entry (recommended)',
       directLink: 'Direct link (current token)',
       permanentNote: 'Stable address; survives DSH restarts.',
@@ -390,6 +393,7 @@ window.__ModuleLoader__.load({
 
       'reason.trusted-host-missing': 'DSH is missing --trusted-host',
       'reason.trust-unknown': 'Cannot confirm DSH trusted-host configuration',
+      'reason.access-link-error': 'Instance access link could not be generated',
       'reason.serve-unavailable': 'Cannot read Serve status',
       'reason.serve-port-in-use': 'Serve port is in use',
       'reason.container': 'Running in a container',
@@ -659,11 +663,11 @@ window.__ModuleLoader__.load({
         children);
     }
 
-    function LinkBox({ label, url, note, qr, t }) {
+    function LinkBox({ label, url, note, qr, error, t }) {
       if (!url) {
         return h('div', { className: 'dshmr-linkbox' },
           h('div', { className: 'dshmr-link-label' }, label),
-          h('div', { className: 'dshmr-hint' }, t('servePending')));
+          h('div', { className: error ? 'dshmr-alert' : 'dshmr-hint' }, error ? t('accessError') : t('accessPending')));
       }
       return h('div', { className: 'dshmr-linkbox' },
         h('div', { className: 'dshmr-link-label' }, label),
@@ -688,7 +692,8 @@ window.__ModuleLoader__.load({
         setEditing(false);
       };
       const serveTone = !instance.pinned ? 'warn' : instance.serve?.configured ? 'ok' : instance.serve?.error ? 'bad' : 'warn';
-      const serveText = !instance.pinned ? t('unpinned') : instance.serve?.configured ? t('serveReady') : instance.serve?.error ? t('serveError') : t('servePending');
+      const serveText = !instance.pinned ? t('unpinned') : instance.serve?.configured ? t('accessReady') : instance.serve?.error ? t('accessError') : t('accessPending');
+      const accessError = instance.pinned ? instance.accessError : null;
       return h('section', { className: 'dshmr-card' },
         h('div', { className: 'dshmr-card-head' },
           h('div', { style: { minWidth: 0 } },
@@ -730,18 +735,23 @@ window.__ModuleLoader__.load({
         instance.pinned
           ? h('div', { className: 'dshmr-hint', style: { marginTop: 8 } }, t('pinnedHint'))
           : h('div', { className: 'dshmr-hint', style: { marginTop: 8 } }, t('unpinnedHint')),
+        accessError ? h('div', { className: 'dshmr-alert', style: { marginTop: 8 } },
+          h('div', null, t('accessError')),
+          h('div', { className: 'dshmr-hint', style: { marginTop: 4 } }, accessError)) : null,
         instance.pinned ? h(LinkBox, {
           label: t('permanentLink'),
           url: instance.permanentUrl,
           note: t('permanentNote'),
           qr: instance.qr?.permanent,
+          error: Boolean(accessError),
           t,
         }) : null,
         instance.pinned ? h(LinkBox, {
           label: t('directLink'),
           url: instance.accessUrl,
-          note: instance.accessError || t('directNote'),
+          note: t('directNote'),
           qr: instance.qr?.direct,
+          error: Boolean(accessError),
           t,
         }) : null,
         instance.pinned ? h('details', { className: 'dshmr-details' },
@@ -794,7 +804,7 @@ window.__ModuleLoader__.load({
       ));
       const reasonItem = (reason, source) => h('li', { key: reason },
         h('div', null, t(`reason.${reason}`) || reason),
-        source[reason] ? h('div', { className: 'dshmr-hint', style: { marginTop: 2 } }, source[reason]) : null);
+        source[reason] ? h('div', { className: 'dshmr-hint', style: { marginTop: 2, whiteSpace: 'pre-wrap' } }, source[reason]) : null);
       return h(Card, { title: t('setupTitle') },
         ready
           ? h('div', { className: 'dshmr-ok' }, t('setupReady'))
@@ -817,6 +827,9 @@ window.__ModuleLoader__.load({
               : null,
             reasons.includes('tailscale-https-disabled')
               ? h('p', { className: 'dshmr-hint', style: { marginTop: 8 } }, t('httpsHint'))
+              : null,
+            reasons.includes('access-link-error')
+              ? h('p', { className: 'dshmr-hint', style: { marginTop: 8 } }, t('setupAccessLinkHint'))
               : null,
             setup.trust === false
               ? h('p', { className: 'dshmr-hint', style: { marginTop: 8 } }, t('autoTrustHint'))

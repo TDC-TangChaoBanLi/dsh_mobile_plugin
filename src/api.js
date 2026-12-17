@@ -55,15 +55,15 @@ export class PluginApi {
     const stateRoute = this.ctx.webServer.register({
       kind: 'exact',
       path: STATE_PATH,
-      handler: (req, res) => {
-        void this.handleState(req, res)
+      handler: (req, res, peer) => {
+        void this.handleState(req, res, peer)
       },
     })
     const actionRoute = this.ctx.webServer.register({
       kind: 'exact',
       path: ACTION_PATH,
-      handler: (req, res) => {
-        void this.handleAction(req, res)
+      handler: (req, res, peer) => {
+        void this.handleAction(req, res, peer)
       },
     })
     return () => {
@@ -72,7 +72,21 @@ export class PluginApi {
     }
   }
 
-  rejected(req, res) {
+  /**
+   * 拒绝不满足访问条件的请求。
+   * DSH 0.3 起 WebServer 默认要求认证并把 Peer 传给处理函数，这里额外要求 owner；
+   * 旧版 DSH 不传 Peer，继续使用 connection.requestRejection 做 Host 和 cookie 准入。
+   * @param {object} req HTTP 请求。
+   * @param {object} res HTTP 响应。
+   * @param {object} [peer] DSH 0.3 传入的已认证身份。
+   * @returns {boolean} 已写出拒绝响应时为 true。
+   */
+  rejected(req, res, peer) {
+    if (peer !== undefined && peer?.principal?.kind !== 'owner') {
+      res.writeHead(403, { 'cache-control': 'no-store' })
+      res.end()
+      return true
+    }
     const rejection = this.ctx.connection?.requestRejection?.(req)
     if (rejection === undefined) return false
     res.writeHead(rejection, { 'cache-control': 'no-store' })
@@ -80,8 +94,15 @@ export class PluginApi {
     return true
   }
 
-  async handleState(req, res) {
-    if (this.rejected(req, res)) return
+  /**
+   * 返回设置页需要的插件状态。
+   * @param {object} req HTTP 请求。
+   * @param {object} res HTTP 响应。
+   * @param {object} [peer] DSH 0.3 传入的已认证身份。
+   * @returns {Promise<void>} 响应写完时结束。
+   */
+  async handleState(req, res, peer) {
+    if (this.rejected(req, res, peer)) return
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       sendJson(res, 405, { ok: false, error: { code: 'method', message: 'GET only' } })
       return
@@ -95,8 +116,15 @@ export class PluginApi {
     }
   }
 
-  async handleAction(req, res) {
-    if (this.rejected(req, res)) return
+  /**
+   * 执行设置页发起的操作并返回最新状态。
+   * @param {object} req HTTP 请求。
+   * @param {object} res HTTP 响应。
+   * @param {object} [peer] DSH 0.3 传入的已认证身份。
+   * @returns {Promise<void>} 响应写完时结束。
+   */
+  async handleAction(req, res, peer) {
+    if (this.rejected(req, res, peer)) return
     if (req.method !== 'POST') {
       sendJson(res, 405, { ok: false, error: { code: 'method', message: 'POST only' } })
       return
@@ -646,6 +674,17 @@ export class PluginApi {
       if (pinnedDelta) return pinnedDelta
       return String(a.name).localeCompare(String(b.name))
     })
+
+    // 已固定且在线（或当前进程）的实例没有可用访问链接时，顶部状态不能显示“全部就绪”。
+    const linkProblems = instances.filter((instance) => (
+      instance.pinned && (instance.online || instance.current) && !instance.accessUrl
+    ))
+    if (linkProblems.length) {
+      setupReasons.push('access-link-error')
+      setupDetails['access-link-error'] = linkProblems
+        .map((instance) => `${instance.name}：${instance.accessError || '访问链接尚未生成'}`)
+        .join('\n')
+    }
 
     const foreign = await this.discover({ selfPort: this.ctx.webServer.port }).catch(() => [])
     const knownPorts = new Set(records.map((record) => record.dshPort))

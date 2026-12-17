@@ -10,21 +10,36 @@ import { normalizeDnsName } from './env.js'
 
 /**
  * Ask the live Connection service whether this authority passes the Host fence.
- * A 401 means the authority is trusted but unauthenticated; 403 means rejected.
- * @returns true/false, or null when the service cannot answer.
+ * DSH 0.3 之前使用 connection.requestRejection；0.3 起改为触发
+ * webserver/authorize 事件并传入 anonymous 策略，只判断 Host 是否被信任。
+ * @param {object} ctx Cordis 上下文，需要 connection 服务。
+ * @param {string} host 要检查的 tailnet 域名。
+ * @param {number} port 要检查的 HTTPS 端口。
+ * @returns {boolean | null} 通过为 true，被拒绝为 false，无法判断时为 null。
  */
 export function liveTrustStatus(ctx, host, port) {
   const name = normalizeDnsName(host)
-  if (!name || !Number.isInteger(Number(port))) return null
+  const numericPort = Number(port)
+  if (!name || !Number.isInteger(numericPort)) return null
+  const headers = {
+    host: `${name}:${numericPort}`,
+    origin: `https://${name}:${numericPort}`,
+    'sec-fetch-site': 'same-origin',
+  }
   try {
-    const rejection = ctx.connection?.requestRejection?.({
-      headers: {
-        host: `${name}:${Number(port)}`,
-        origin: `https://${name}:${Number(port)}`,
-        'sec-fetch-site': 'same-origin',
-      },
-    })
-    return rejection !== 403
+    if (typeof ctx.connection?.requestRejection === 'function') {
+      return ctx.connection.requestRejection({ headers }) !== 403
+    }
+    if (typeof ctx.bail === 'function' && ctx.webServer) {
+      const admission = ctx.bail(ctx.webServer, 'webserver/authorize', {
+        headers,
+        method: 'GET',
+        url: new URL(`https://${name}:${numericPort}/`),
+        transport: 'http',
+      }, 'anonymous')
+      return admission?.kind === 'allow'
+    }
+    return null
   } catch {
     return null
   }

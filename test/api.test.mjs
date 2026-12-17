@@ -172,3 +172,21 @@ test('reports adminAllowed and security alerts in state', async () => {
     await ctx.close()
   }
 })
+
+test('示例状态包含链接生成失败原因，顶部不再显示全部就绪', async () => {
+  const error = '当前 DSH 没有提供带登录令牌的入口地址，请确认默认的 Token 登录组件已启用'
+  const ctx = await fixture({ state: 'running', accessError: error, accessUrl: null })
+  try {
+    await ctx.state.mutateConfig((config) => ({ ...config, pinnedInstanceIds: [ID] }))
+    const state = await ctx.api.buildState()
+    assert.equal(state.setup.required, true)
+    assert.ok(state.setup.reasons.includes('access-link-error'))
+    assert.match(state.setup.details['access-link-error'], /web · demo/)
+    assert.match(state.setup.details['access-link-error'], /Token 登录组件/)
+    const instance = state.instances.find((item) => item.id === ID)
+    assert.equal(instance.serve.configured, false)
+    assert.equal(instance.serve.error, error)
+  } finally {
+    await ctx.close()
+  }
+})
