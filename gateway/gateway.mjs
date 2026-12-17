@@ -7,12 +7,12 @@
  * 由插件写入；本进程不提供任何写接口，也不记录访问日志。
  */
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto'
-import { promises as fs } from 'node:fs'
+import { promises as fs, realpathSync } from 'node:fs'
 import { createServer as createHttpServer, request as createHttpRequest } from 'node:http'
 import { connect } from 'node:net'
 import { join } from 'node:path'
 import { Transform } from 'node:stream'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import {
   DEFAULT_GATEWAY_LISTEN,
   GATEWAY_CONFIG_VERSION,
@@ -745,7 +745,15 @@ async function main() {
   process.once('SIGINT', shutdown)
 }
 
-const isMain = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href
+/** 仅当本文件是被直接执行的入口时启动服务；比较真实路径以兼容符号链接安装。 */
+const isMain = (() => {
+  if (!process.argv[1]) return false
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+  } catch {
+    return false
+  }
+})()
 if (isMain) {
   main().catch((error) => {
     console.error(`[dsh-mobile-gateway] ${String(error?.stack ?? error)}`)
