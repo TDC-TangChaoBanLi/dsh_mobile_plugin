@@ -12,6 +12,22 @@ const WAITING_TOOL_REASONS = new Map([
   ['exit_plan_mode', 'plan'],
 ])
 
+/**
+ * 判断会话是否为子代理会话。
+ *
+ * 新版 DSH 把会话类型放在 `session.header.origin`；`parentSession` 也可能
+ * 出现在侧边对话和 rewind 子会话上，不能单独用来判断子代理。旧版 DSH 没有
+ * `header.origin` 时退回检查 `session.parentSession`。
+ *
+ * @param {object} session DSH 会话对象。
+ * @returns {boolean} 子代理会话时为 true。
+ */
+export function isSubagentSession(session) {
+  const header = session?.header
+  if (header && typeof header === 'object') return header.origin === 'subagent'
+  return Boolean(session?.parentSession)
+}
+
 export function mapTurnEnd(reason) {
   const kind = reason && typeof reason === 'object' ? String(reason.kind ?? '') : String(reason ?? '')
   if (kind === 'completed') return 'session.completed'
@@ -122,7 +138,7 @@ export class SessionTracker {
     if (!mapped) return
     // Subagent sessions (delegated work) complete constantly; they still
     // contribute to active counts but do not raise user notifications.
-    if (session && session.parentSession) return
+    if (isSubagentSession(session)) return
     this.appendEvent({
       type: mapped,
       sessionId: id,
@@ -138,7 +154,7 @@ export class SessionTracker {
    * @param event DSH session event.
    */
   onWaitingEvent(session, id, event) {
-    if (session && session.parentSession) return
+    if (isSubagentSession(session)) return
     const approvalPolicy = event.type === 'approval/asked' ? this.approvalPolicy(session) : undefined
     const wait = mapUserWait(event, approvalPolicy)
     if (!wait) return

@@ -57,7 +57,7 @@ Tailscale Serve/Funnel 或 Cloudflare/frp/TryCloudflare
 
 - **DSH**：提供 Web 界面，默认只监听回环地址。
 - **插件**：探测环境、分配实例路径、生成 gateway.json、写 Tailscale 网关规则、记录 token、生成永久入口和二维码、采集会话事件。
-- **内置 helper**：运行在网关进程内，脱离 DSH 存活；提供状态、token、事件流和永久入口 302，没有远程写接口。
+- **内置 helper**：运行在网关进程内；在 `dsh web` 下脱离 DSH 存活，在 DSH Desktop 下随 DSH 进程退出；提供状态、token、事件流和永久入口 302，没有远程写接口。
 - **内置网关**：唯一入口，执行 Basic Auth，按路径转发，处理 WebSocket/SSE，并承载 helper。
 - **Tailscale / 隧道**：提供传输层；Cloudflare/frp/TryCloudflare 只指向网关。
 - **App**：扫码配对，首次输入网关密码，向 helper 读取 token，用 WebView 打开 DSH，并在后台接收通知；可保存多个入口并切换。
@@ -71,7 +71,7 @@ Tailscale Serve/Funnel 或 Cloudflare/frp/TryCloudflare
 - 每个实例展示永久入口和带当前 token 的直达链接，附二维码与复制按钮；机器卡片只显示名称和 tailnet 主机名。
 - 实例支持固定/取消固定：第一个实例自动固定；未固定实例不在 App/外部入口展示，停止后自动清理；固定实例停止后保留离线记录。
 - 机器级永久入口 `/dsh/p/<secret>/` 由 helper 302 到当前有效 token；DSH 重启后链接仍可用。
-- helper 与网关同进程、独立于 DSH 运行，只提供状态、token、事件流和重定向；没有远程写接口。
+- helper 与网关同进程，只提供状态、token、事件流和重定向，没有远程写接口；`dsh web` 下网关独立于 DSH 存活，DSH Desktop 下网关随 DSH 进程退出，以便桌面自动更新替换程序文件。
 - 网关未运行或健康检查失败时，顶部“接入状态”不会显示“全部就绪”，而是列出具体原因并提示重启网关。
 - 实例访问链接生成失败时，顶部“接入状态”和实例卡片都会显示具体原因，不会显示“全部就绪”。
 - 采集会话完成/异常、等待用户处理（提问、计划审阅、授权）与实例上下线事件，供 Android App 通知。
@@ -80,7 +80,7 @@ Tailscale Serve/Funnel 或 Cloudflare/frp/TryCloudflare
 
 ## 前提
 
-- 电脑已安装 DSH，版本在 `>=0.2.2-rc.5 <0.4.0` 范围内。
+- 电脑已安装 DSH，版本在 `>=0.2.2-rc.5 <0.5.0` 范围内。
 - 插件会自动启动内置网关；不需要额外安装 Caddy、nginx 或其他反向代理。
 - 使用 Tailscale 内网时，电脑和手机使用同一个 Tailscale 账号，并在控制台开启 MagicDNS 和 HTTPS 证书。
 - 手机是 Android 8.0 或更高版本。
@@ -328,7 +328,7 @@ https://<入口>/dsh/v2/        -> DSH 实例 2
 - `gateway-lock-timeout`：等待其它 DSH 实例完成网关启动超时。
 - `gateway-module-failed`：网关程序加载失败，通常需要重新安装插件。
 
-Windows 启用 WSL 镜像网络时，WSL 的临时端口段会被 Windows 保留；默认 `39770` 如果落在其中，绑定会得到 `EADDRINUSE`，但看不到监听进程。换一个区间外的端口（例如 `127.0.0.1:41000`）即可。网关是独立进程，插件更新后不会自动替换旧版本，必要时结束旧网关或改一次监听端口再改回来。
+Windows 启用 WSL 镜像网络时，WSL 的临时端口段会被 Windows 保留；默认 `39770` 如果落在其中，绑定会得到 `EADDRINUSE`，但看不到监听进程。换一个区间外的端口（例如 `127.0.0.1:41000`）即可。插件启动时会结束版本号不同的旧网关并启动新版本；`dsh web` 下网关独立于 DSH 存活，DSH Desktop 下网关随 DSH 退出。
 
 ### Tailscale
 
@@ -428,7 +428,7 @@ App 在打开实例前调用该接口取得最新 token，不把 token 写入持
 
 ## 一次性前提：trusted-host 与操作员权限
 
-Tailscale Serve 会保留原始 `Host`。DSH 0.2.2 的 Host/Origin 信任墙只接受 loopback、bind IP 或 `connection.trustedHosts` 中声明的 authority。
+Tailscale Serve 会保留原始 `Host`。DSH 的 Host/Origin 信任墙只接受 loopback、bind IP 或 `connection.trustedHosts` 中声明的 authority。
 
 插件会在首次启动时检测当前 tailnet 域名并**自动写入**：通过 DSH 的 `configEditor` 把域名写入当前 profile 的 `connection.trustedHosts`。写入后**每次启动都不需要再加** `--trusted-host`；`connection` 会短暂重连。页面也提供“自动写入 trusted-host”按钮重试，并保留手动命令作为降级。设置插件行 `autoTrustHost: false` 可关闭自动写入。
 

@@ -17,6 +17,7 @@ import { detectProfile, InstanceReporter } from './src/instances.js'
 import { migrateLegacyState } from './src/migrate.js'
 import { pruneConfig, reapInstances } from './src/reaper.js'
 import { StateStore } from './src/state.js'
+import { isDesktopRuntime } from './src/runtime.js'
 import { addTrustedHost, liveTrustStatus } from './src/trust.js'
 import { redactSecrets, resolveStateDir } from './src/util.js'
 
@@ -57,7 +58,8 @@ export async function apply(ctx, config = {}) {
     tailscaleBin: state.config?.settings?.tailscaleBin ?? null,
     fallbackBin: config.tailscaleBin,
   })
-  const gatewaySupervisor = new GatewaySupervisor({ state, logger })
+  const desktop = isDesktopRuntime()
+  const gatewaySupervisor = new GatewaySupervisor({ state, logger, tieToParent: desktop })
   const serve = new GatewayManager({ state, env: environment, supervisor: gatewaySupervisor, logger })
   const tracker = new SessionTracker({ ctx, state, logger })
   const instance = new InstanceReporter({
@@ -131,14 +133,22 @@ export async function apply(ctx, config = {}) {
 
   let reconcileTimer = null
   let disposed = false
-  const dispose = () => {
+  const dispose = async () => {
     if (disposed) return
     disposed = true
     if (reconcileTimer) clearInterval(reconcileTimer)
     gatewaySupervisor.stopMonitor()
     tracker.detach()
     disposeRoutes()
-    void instance.stop().catch(() => {})
+    const tasks = [instance.stop().catch(() => {})]
+    if (desktop) {
+      // 桌面端退出时必须带走自己启动的网关，否则同一可执行文件仍被占用，
+      // 桌面自动更新无法替换文件并重启到新版本。
+      tasks.push(gatewaySupervisor.stopOwned().catch((error) => {
+        logger.warn?.(`[dsh-mobile] could not stop owned gateway: ${redactSecrets(error?.message ?? error)}`)
+      }))
+    }
+    await Promise.allSettled(tasks)
   }
 
   try {

@@ -83,6 +83,8 @@ test('host plugin boots, registers routes, and reports degraded state', async ()
       await apply(ctx, {})
       assert.equal(routes.has('/dsh-mobile/api/state'), true)
       assert.equal(routes.has('/dsh-mobile/api/action'), true)
+      assert.equal(routes.get('/dsh-mobile/api/state').auth, 'required')
+      assert.equal(routes.get('/dsh-mobile/api/action').auth, 'required')
       assert.equal(cleanups.length > 0, true)
 
       const req = { method: 'GET', headers: {} }

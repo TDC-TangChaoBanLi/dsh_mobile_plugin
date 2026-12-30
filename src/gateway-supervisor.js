@@ -32,6 +32,9 @@ export class GatewaySupervisor {
     this.restarting = false
     this.failures = 0
     this.monitorTimer = null
+    // 桌面端把网关生命周期绑定到当前 DSH 进程，避免 DSH 退出后仍占用桌面程序文件。
+    this.tieToParent = options.tieToParent === true
+    this.ownedPid = null
   }
 
   get logPath() {
@@ -97,6 +100,7 @@ export class GatewaySupervisor {
     this.running = true
     this.port = saved.port
     this.pid = saved.pid ?? null
+    this.ownedPid = null
     this.startedAt = saved.startedAt ?? null
     this.lastError = null
     this.lastErrorKind = null
@@ -110,17 +114,20 @@ export class GatewaySupervisor {
     await rotateLog(this.logPath)
     const logStart = await fileSize(this.logPath)
     const logFd = openSync(this.logPath, 'a', 0o600)
+    const stdio = ['ignore', logFd, logFd]
+    if (this.tieToParent) stdio.push('ipc')
     let child
     try {
       child = spawn(process.execPath, [this.gatewayPath, '--state-dir', this.state.dir], {
         detached: true,
-        stdio: ['ignore', logFd, logFd],
+        stdio,
         windowsHide: true,
         env: {
           ...process.env,
           ELECTRON_RUN_AS_NODE: '1',
           DSH_MOBILE_STATE_DIR: this.state.dir,
           DSH_MOBILE_GATEWAY_VERSION: VERSION,
+          ...this.tieToParent ? { DSH_MOBILE_PARENT_PID: String(process.pid) } : {},
         },
       })
     } catch (error) {
@@ -131,6 +138,7 @@ export class GatewaySupervisor {
     } finally {
       closeSync(logFd)
     }
+    if (this.tieToParent) child.channel?.unref?.()
     child.unref()
     if (!child.pid) {
       throw this.fail(
@@ -149,6 +157,7 @@ export class GatewaySupervisor {
     this.running = true
     this.port = state.port
     this.pid = child.pid
+    this.ownedPid = this.tieToParent ? child.pid : null
     this.startedAt = state.startedAt ?? nowIso()
     this.lastError = null
     this.lastErrorKind = null
@@ -265,6 +274,7 @@ export class GatewaySupervisor {
     if (pid) await stopProcess(pid, isGatewayProcess)
     this.running = false
     this.pid = null
+    this.ownedPid = null
     this.port = null
     this.startedAt = null
     this.lastError = null
@@ -272,6 +282,34 @@ export class GatewaySupervisor {
     this.failures = 0
     await this.state.clearGatewayState()
     return this.status()
+  }
+
+  /**
+   * 停止由当前进程启动的网关，供桌面端 DSH 退出时释放可执行文件。
+   *
+   * 只停止自己启动的那个进程；如果状态文件已经指向其他进程启动的新网关，
+   * 保持不动，避免多个 DSH 实例之间互相误杀。
+   *
+   * @returns {Promise<boolean>} 已停止或确认无需停止时为 true，未拥有网关时为 false。
+   */
+  async stopOwned() {
+    const owned = this.ownedPid
+    if (!Number.isInteger(owned) || owned <= 0) return false
+    this.ownedPid = null
+    const saved = await this.state.loadGatewayState().catch(() => null)
+    if (saved?.pid && saved.pid !== owned) return false
+    await stopProcess(owned, isGatewayProcess)
+    if (saved?.pid === owned) await this.state.clearGatewayState().catch(() => {})
+    if (this.pid === owned) {
+      this.running = false
+      this.pid = null
+      this.port = null
+      this.startedAt = null
+      this.lastError = null
+      this.lastErrorKind = null
+      this.failures = 0
+    }
+    return true
   }
 
   async logTail(lines = 60) {

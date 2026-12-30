@@ -416,13 +416,13 @@ window.__ModuleLoader__.load({
 .dshmr-row-label{color:var(--dsw-alias-label-secondary);font-size:12px}
 .dshmr-row-value{font-size:13px;overflow-wrap:anywhere;text-align:right}
 .dshmr-badge{display:inline-flex;align-items:center;gap:5px;border-radius:999px;padding:1px 8px;font-size:12px;line-height:18px;border:.5px solid var(--dsw-alias-border-l2)}
-.dshmr-dot{width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-label-tertiary)}
+.dshmr-dot{width:7px;height:7px;border-radius:50%;background:var(--dsw-alias-state-idle-primary,var(--dsw-alias-label-secondary))}
 .dshmr-dot.ok{background:var(--dsw-alias-state-success-primary,#2e9e6b)}
 .dshmr-dot.bad{background:var(--dsw-alias-state-error-primary,#c4453c)}
 .dshmr-dot.warn{background:#c98a1b}
 .dshmr-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
 .dshmr-btn{appearance:none;border:.5px solid var(--dsw-alias-border-l2);background:transparent;color:var(--dsw-alias-label-primary);border-radius:8px;height:30px;padding:0 12px;font:inherit;font-size:13px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;flex:0 0 auto}
-.dshmr-btn:hover:not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
+.dshmr-btn:hover:not(:disabled){background:color-mix(in srgb,var(--dsw-alias-label-primary) 6%,transparent)}
 .dshmr-btn:disabled{opacity:.5;cursor:default}
 .dshmr-btn.primary{background:var(--dsw-alias-label-primary);color:var(--dsw-alias-bg-layer-2,#fff);border-color:transparent}
 .dshmr-btn.danger{color:var(--dsw-alias-state-error-primary,#c4453c);border-color:color-mix(in srgb,var(--dsw-alias-state-error-primary,#c4453c) 40%,transparent)}
@@ -1223,7 +1223,7 @@ window.__ModuleLoader__.load({
       const adminAllowed = state.gateway?.adminAllowed === true;
       return h(Card, { title: t('dangerTitle') },
         h('p', { className: 'dshmr-hint' }, t('cleanupNote')),
-        adminAllowed ? null : h('p', { className: 'dshmr-hint', style: { color: 'var(--dshmr-danger, #c0392b)' } }, t('cleanupLocalOnly')),
+        adminAllowed ? null : h('p', { className: 'dshmr-hint', style: { color: 'var(--dsw-alias-state-error-primary, #c0392b)' } }, t('cleanupLocalOnly')),
         h('div', { className: 'dshmr-actions' },
           h(Button, { onClick: () => act('remove-serve'), disabled: Boolean(busy) }, t('removeServe')),
           h(ConfirmAction, {

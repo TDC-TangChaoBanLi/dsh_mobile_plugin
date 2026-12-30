@@ -20,6 +20,7 @@ import {
   HELPER_BASE_PATH,
 } from '../src/constants.js'
 import { createHelperApp } from '../src/helper-app.js'
+import { isProcessAlive } from '../src/liveness.js'
 import { verifyPassword } from '../src/password.js'
 import {
   createSecurityGuard,
@@ -737,12 +738,29 @@ async function main() {
   const args = parseArgs(process.argv.slice(2))
   const gateway = await createGateway({ stateDir: args.stateDir })
   console.log(`[dsh-mobile-gateway] listening on ${gateway.host}:${gateway.port} for ${args.stateDir}`)
+  let shuttingDown = false
   const shutdown = async () => {
-    await gateway.close()
+    if (shuttingDown) return
+    shuttingDown = true
+    try {
+      await gateway.close()
+    } catch (error) {
+      console.error(`[dsh-mobile-gateway] shutdown failed: ${String(error?.message ?? error)}`)
+    }
     process.exit(0)
   }
   process.once('SIGTERM', shutdown)
   process.once('SIGINT', shutdown)
+  // 桌面端父进程退出或关闭私有 IPC 通道时，网关立即结束，避免继续占用
+  // 桌面程序的可执行文件并阻塞自动更新安装。
+  const parentPid = Number(process.env.DSH_MOBILE_PARENT_PID || 0)
+  if (Number.isInteger(parentPid) && parentPid > 0) {
+    process.once('disconnect', () => { void shutdown() })
+    const parentWatch = setInterval(() => {
+      if (!isProcessAlive(parentPid)) void shutdown()
+    }, 500)
+    parentWatch.unref?.()
+  }
 }
 
 /** 仅当本文件是被直接执行的入口时启动服务；比较真实路径以兼容符号链接安装。 */

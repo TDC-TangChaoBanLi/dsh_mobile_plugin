@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import test from 'node:test'
-import { mapTurnEnd, mapUserWait, SessionTracker } from '../src/events.js'
+import { isSubagentSession, mapTurnEnd, mapUserWait, SessionTracker } from '../src/events.js'
 
 function fakeContext() {
   const emitter = new EventEmitter()
@@ -66,6 +66,35 @@ test('does not notify for subagent sessions', () => {
     tracker.detach()
     resolve()
   }))
+})
+
+test('uses header.origin to distinguish subagents from side and rewind sessions', () => {
+  assert.equal(isSubagentSession({ header: { origin: 'subagent' } }), true)
+  assert.equal(isSubagentSession({ header: { origin: 'side', parentSession: 'parent' } }), false)
+  assert.equal(isSubagentSession({ header: { origin: 'rewind', parentSession: 'parent' } }), false)
+  assert.equal(isSubagentSession({ header: { parentSession: 'parent' } }), false)
+  // 旧版 DSH 没有 header.origin，仍按 parentSession 判断。
+  assert.equal(isSubagentSession({ parentSession: 'parent' }), true)
+})
+
+test('notifies for side sessions while skipping header-marked subagents', async () => {
+  const { emitter, ctx } = fakeContext()
+  const events = []
+  const tracker = new SessionTracker({
+    ctx,
+    state: { appendEvent: async (event) => events.push(event) },
+    instance: { id: 'abc123def456', name: () => 'web · demo' },
+  })
+  tracker.attach()
+  const subagent = { id: 'sub-1', header: { origin: 'subagent', parentSession: 'parent' } }
+  const side = { id: 'side-1', header: { origin: 'side', parentSession: 'parent' } }
+  emitter.emit('session/event', subagent, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+  emitter.emit('session/event', side, { type: 'turn/end', data: { reason: { kind: 'completed' } } })
+  await new Promise((resolve) => setImmediate(resolve))
+  assert.deepEqual(events.map((event) => [event.type, event.sessionId]), [
+    ['session.completed', 'side-1'],
+  ])
+  tracker.detach()
 })
 
 test('maps user-waiting events', () => {

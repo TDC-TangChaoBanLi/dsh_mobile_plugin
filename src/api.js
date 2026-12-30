@@ -55,6 +55,7 @@ export class PluginApi {
     const stateRoute = this.ctx.webServer.register({
       kind: 'exact',
       path: STATE_PATH,
+      auth: 'required',
       handler: (req, res, peer) => {
         void this.handleState(req, res, peer)
       },
@@ -62,6 +63,7 @@ export class PluginApi {
     const actionRoute = this.ctx.webServer.register({
       kind: 'exact',
       path: ACTION_PATH,
+      auth: 'required',
       handler: (req, res, peer) => {
         void this.handleAction(req, res, peer)
       },
@@ -74,7 +76,7 @@ export class PluginApi {
 
   /**
    * 拒绝不满足访问条件的请求。
-   * DSH 0.3 起 WebServer 默认要求认证并把 Peer 传给处理函数，这里额外要求 owner；
+   * 新版 DSH 的 WebServer 默认要求认证并把 Peer 传给处理函数，这里额外要求 owner；
    * 旧版 DSH 不传 Peer，继续使用 connection.requestRejection 做 Host 和 cookie 准入。
    * @param {object} req HTTP 请求。
    * @param {object} res HTTP 响应。

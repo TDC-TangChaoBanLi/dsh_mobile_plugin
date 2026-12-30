@@ -28,6 +28,8 @@ dsh plugin --profile web add \
 
 在 DSH Desktop 的 **Plugins → Add plugin** 中选择插件目录，或粘贴 GitHub spec。Desktop 使用自己的 profile，不要用 `--profile web` 安装。
 
+DSH Desktop 退出或自动更新时，插件会结束自己启动的网关进程，避免桌面程序文件被占用导致更新无法安装；重新打开 Desktop 后网关会自动启动。普通 `dsh web` 下网关仍独立于 DSH 存活。
+
 Windows 上 Tailscale 不在标准目录时，插件可能找不到 `tailscale.exe`。二选一：
 
 - 设置用户环境变量 `DSH_MOBILE_TAILSCALE_BIN` 为 `tailscale.exe` 的完整路径，然后完全退出并重新启动 Desktop；

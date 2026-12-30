@@ -10,7 +10,7 @@ import { normalizeDnsName } from './env.js'
 
 /**
  * Ask the live Connection service whether this authority passes the Host fence.
- * DSH 0.3 之前使用 connection.requestRejection；0.3 起改为触发
+ * 旧版 DSH 使用 connection.requestRejection；新版改为触发
  * webserver/authorize 事件并传入 anonymous 策略，只判断 Host 是否被信任。
  * @param {object} ctx Cordis 上下文，需要 connection 服务。
  * @param {string} host 要检查的 tailnet 域名。
